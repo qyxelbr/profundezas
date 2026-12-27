@@ -67,7 +67,7 @@ export function applyTelemetryEvent(metrics: FunnelMetrics, event: TelemetryEven
       break;
     case 'offer_purchased':
       next.offersPurchased += 1;
-      next.estimatedIapRevenueUsd += Number(event.payload?.priceUsd ?? 0);
+      next.estimatedIapRevenueUsd += Number(event.payload?.priceBrl ?? event.payload?.priceUsd ?? 0);
       break;
     default:
       break;

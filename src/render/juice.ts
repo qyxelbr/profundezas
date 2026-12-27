@@ -93,6 +93,51 @@ export function spawnBurstParticles(
   scene.time.delayedCall(520, () => emitter.destroy());
 }
 
+/** Vibração háptica segura em celulares Android/Web */
+export function triggerHaptic(pattern: number | number[]): void {
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    try {
+      navigator.vibrate(pattern);
+    } catch {
+      // Ignora em navegadores que bloqueiam vibração antes de gesto
+    }
+  }
+}
+
+/** Onda de choque expansiva na linha de golpe para acertos perfeitos */
+export function spawnShockwaveRing(
+  scene: Phaser.Scene,
+  x: number,
+  y: number,
+  color: number,
+): void {
+  const ring = scene.add.circle(x, y, 18).setDepth(35);
+  ring.setStrokeStyle(4, color, 0.95);
+  ring.setFillStyle(color, 0.14);
+
+  scene.tweens.add({
+    targets: ring,
+    scale: 3.4,
+    alpha: 0,
+    duration: 280,
+    ease: 'Cubic.easeOut',
+    onComplete: () => ring.destroy(),
+  });
+}
+
+/** Micro-zoom de câmera no impacto para sensação tátil explosiva */
+export function triggerCameraPunch(scene: Phaser.Scene, peakZoom = 1.045): void {
+  const cam = scene.cameras.main;
+  scene.tweens.killTweensOf(cam);
+  cam.setZoom(peakZoom);
+  scene.tweens.add({
+    targets: cam,
+    zoom: 1,
+    duration: 150,
+    ease: 'Cubic.easeOut',
+  });
+}
+
 export function spawnFloatingText(
   scene: Phaser.Scene,
   x: number,

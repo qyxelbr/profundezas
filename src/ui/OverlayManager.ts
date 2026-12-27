@@ -263,16 +263,134 @@ export class OverlayManager {
   private async handleBuyOffer(offerId: string): Promise<void> {
     const offer = getOfferById(offerId);
     if (!offer) return;
-    const tx = await this.iapProvider.purchaseOffer(offerId);
-    if (!tx.success) return;
 
-    const applied = applyPurchasedOffer(this.profile, offerId, Date.now());
-    if (applied.success) {
-      this.profile = applied.profile;
-      this.showStarterOfferNow = false;
-      await this.persist();
-      this.showToast(`${offer.title} ativado!`);
+    // Tenta gerar cobrança Pix real via Cloudflare Pages Function (/api/pix/create -> Mercado Pago)
+    try {
+      const res = await fetch('/api/pix/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ offerId }),
+      });
+
+      if (res.ok) {
+        const pix = (await res.json()) as {
+          paymentId: string;
+          qrCode: string;
+          qrCodeBase64: string;
+          amountBrl: number;
+        };
+        const approved = await this.presentPixPaymentModal(offer.title, offer.priceDisplay, pix);
+        if (!approved) return;
+        const applied = applyPurchasedOffer(this.profile, offerId, Date.now());
+        if (applied.success) {
+          this.profile = applied.profile;
+          this.showStarterOfferNow = false;
+          await this.persist();
+          this.showToast(`✅ Pix confirmado! ${offer.title} ativado!`);
+        }
+        return;
+      }
+
+      const err = (await res.json().catch(() => ({}))) as { code?: string; error?: string };
+      if (err.code === 'MP_NOT_CONFIGURED') {
+        this.showToast('Configure MP_ACCESS_TOKEN no Cloudflare Pages para cobrar Pix real.');
+        return;
+      }
+      this.showToast(err.error ?? 'Erro ao gerar Pix. Tente novamente.');
+      return;
+    } catch {
+      // Fallback apenas para ambiente local sem Pages Functions (pnpm dev)
+      const tx = await this.iapProvider.purchaseOffer(offerId);
+      if (!tx.success) return;
+      const applied = applyPurchasedOffer(this.profile, offerId, Date.now());
+      if (applied.success) {
+        this.profile = applied.profile;
+        this.showStarterOfferNow = false;
+        await this.persist();
+        this.showToast(`${offer.title} ativado (modo local)!`);
+      }
     }
+  }
+
+  private presentPixPaymentModal(
+    title: string,
+    priceDisplay: string,
+    pix: { paymentId: string; qrCode: string; qrCodeBase64: string },
+  ): Promise<boolean> {
+    return new Promise((resolve) => {
+      const overlay = document.createElement('div');
+      overlay.className = 'ad-modal';
+      let settled = false;
+
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        window.clearInterval(pollTimer);
+        overlay.remove();
+        resolve(ok);
+      };
+
+      overlay.innerHTML = `
+        <div class="ad-box" style="border-color:#38bdf8;">
+          <span class="badge green">PIX INSTANTÂNEO • MERCADO PAGO</span>
+          <h3 style="margin:10px 0 4px;">${title}</h3>
+          <div style="font-size:22px;font-weight:900;color:#facc15;margin-bottom:10px;">${priceDisplay}</div>
+          ${
+            pix.qrCodeBase64
+              ? `<img src="data:image/png;base64,${pix.qrCodeBase64}" alt="QR Code Pix" style="width:190px;height:190px;border-radius:12px;background:#fff;padding:8px;" />`
+              : ''
+          }
+          <p id="pix-status-msg" class="small-muted" style="margin:10px 0;">Aguardando pagamento Pix... libera automaticamente na hora!</p>
+          <button id="pix-copy-btn" class="btn btn-primary" style="margin-bottom:8px;padding:11px;font-size:14px;">📋 COPIAR CÓDIGO PIX</button>
+          <button id="pix-close-btn" class="btn btn-secondary" style="padding:9px;font-size:12px;">Cancelar</button>
+        </div>
+      `;
+
+      document.body.appendChild(overlay);
+
+      overlay.querySelector('#pix-copy-btn')?.addEventListener('click', () => {
+        if (navigator.clipboard && pix.qrCode) {
+          void navigator.clipboard.writeText(pix.qrCode);
+          const btn = overlay.querySelector('#pix-copy-btn');
+          if (btn) btn.textContent = '✅ CÓDIGO PIX COPIADO!';
+        }
+      });
+
+      overlay.querySelector('#pix-close-btn')?.addEventListener('click', () => finish(false));
+
+      const pollTimer = window.setInterval(async () => {
+        try {
+          const r = await fetch(`/api/pix/status?id=${encodeURIComponent(pix.paymentId)}`);
+          if (!r.ok) return;
+          const data = (await r.json()) as { status?: string };
+          if (data.status === 'approved') {
+            finish(true);
+          } else if (data.status === 'rejected' || data.status === 'cancelled') {
+            const msg = overlay.querySelector('#pix-status-msg');
+            if (msg) msg.textContent = 'Pagamento cancelado ou recusado.';
+          }
+        } catch {
+          // Mantém polling silencioso em caso de oscilação de rede móvel
+        }
+      }, 3000);
+    });
+  }
+
+  private shareChallenge(): void {
+    if (!this.lastResult) return;
+    const depth = this.lastResult.depthMeters.toFixed(1);
+    const errPart =
+      this.lastResult.errorPx !== null
+        ? ` e morri POR ${Math.max(1, Math.abs(this.lastResult.errorPx))} px`
+        : '';
+    const url = window.location.origin;
+    const text = `⛏️ Cheguei a ${depth}m em PROFUNDEZAS${errPart}! Duvido você bater meu recorde agora: ${url}`;
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      void navigator.share({ title: 'PROFUNDEZAS — Desafio', text, url }).catch(() => {});
+      return;
+    }
+    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
   }
 
   private presentSimulatedAdModal(placement: RewardedAdPlacement): Promise<boolean> {
@@ -571,6 +689,9 @@ export class OverlayManager {
           <button id="btn-retry" class="btn btn-primary" style="padding:11px;font-size:14px;">⛏️ DESCER DE NOVO</button>
           <button id="btn-hub" class="btn btn-secondary" style="padding:11px;font-size:14px;">🏠 HUB</button>
         </div>
+        <button id="btn-share-wa" class="btn btn-secondary" style="margin-top:4px;padding:9px;font-size:12px;border-color:rgba(74,222,128,0.45);color:#4ade80;">
+          📲 DESAFIAR AMIGO NO WHATSAPP
+        </button>
       </div>
     `;
   }
@@ -735,7 +856,6 @@ export class OverlayManager {
 
     // Painel local de telemetria de funil e receita
     const m = this.profile.metrics;
-    const totalRev = m.estimatedAdRevenueUsd + m.estimatedIapRevenueUsd;
     return `
       <div class="ui-shell ui-backdrop" style="position:fixed;z-index:35;">
         <div>
@@ -751,8 +871,7 @@ export class OverlayManager {
             <div>Ofertas exibidas / compradas: <strong>${m.offersShown} / ${m.offersPurchased}</strong></div>
             <hr style="border-color:rgba(148,163,184,0.2);margin:10px 0;" />
             <div>Receita Ads estimada: <strong style="color:var(--accent-green);">$${m.estimatedAdRevenueUsd.toFixed(3)}</strong></div>
-            <div>Receita IAP sandbox: <strong style="color:var(--accent-gold);">$${m.estimatedIapRevenueUsd.toFixed(2)}</strong></div>
-            <div>Total sessão: <strong>$${totalRev.toFixed(3)}</strong></div>
+            <div>Receita Pix (R$): <strong style="color:var(--accent-gold);">R$ ${m.estimatedIapRevenueUsd.toFixed(2)}</strong></div>
           </div>
         </div>
         <button id="btn-close-modal-bottom" class="btn btn-secondary">Fechar</button>
@@ -776,6 +895,7 @@ export class OverlayManager {
     this.root.querySelector('#btn-play')?.addEventListener('click', () => this.startRunFlow(false));
     this.root.querySelector('#btn-daily-run')?.addEventListener('click', () => this.startRunFlow(true));
     this.root.querySelector('#btn-retry')?.addEventListener('click', () => this.startRunFlow(this.activeRunIsDaily));
+    this.root.querySelector('#btn-share-wa')?.addEventListener('click', () => this.shareChallenge());
     this.root.querySelector('#btn-hub')?.addEventListener('click', () => {
       this.screen = 'hub';
       this.modal = 'none';

@@ -19,6 +19,9 @@ import {
   getStratumForDepth,
   spawnBurstParticles,
   spawnFloatingText,
+  spawnShockwaveRing,
+  triggerCameraPunch,
+  triggerHaptic,
 } from './juice.ts';
 import {
   ReplayBuffer,
@@ -70,6 +73,8 @@ export class RunScene extends Phaser.Scene {
   private scrollOffset = 0;
   private climaxTimerMs = 0;
   private strikePulse = 0;
+  private hitstopMs = 0;
+  private damageFlashAlpha = 0;
   private lastFlashColor: number | null = null;
 
   // Controle de reprodução do replay de 1,2s
@@ -299,6 +304,8 @@ export class RunScene extends Phaser.Scene {
     this.replay.clear();
     this.climaxTimerMs = 0;
     this.strikePulse = 0;
+    this.hitstopMs = 0;
+    this.damageFlashAlpha = 0;
     this.lastFlashColor = null;
 
     this.replayBanner.setVisible(false);
@@ -343,6 +350,14 @@ export class RunScene extends Phaser.Scene {
   override update(_time: number, deltaMs: number): void {
     const clampedDelta = Math.min(deltaMs, 64);
     this.strikePulse = Math.max(0, this.strikePulse - clampedDelta / 160);
+    this.damageFlashAlpha = Math.max(0, this.damageFlashAlpha - clampedDelta / 220);
+
+    // Hitstop tátil (congela frame brevemente em acertos perfeitos para sensação de impacto)
+    if (this.hitstopMs > 0 && this.mode === 'playing') {
+      this.hitstopMs = Math.max(0, this.hitstopMs - clampedDelta);
+      this.drawPlayingFrame();
+      return;
+    }
 
     if (this.mode === 'idle') {
       this.scrollOffset += clampedDelta * 0.04;
@@ -420,24 +435,39 @@ export class RunScene extends Phaser.Scene {
 
           if (event.quality === 'perfect') {
             this.sfx.playPerfect(event.combo);
+            triggerHaptic(18);
+            this.hitstopMs = 32;
+            triggerCameraPunch(this, event.combo >= 5 ? 1.06 : 1.04);
             this.cameras.main.shake(
               RENDER_CONFIG.shakePerfectDurationMs,
               RENDER_CONFIG.shakePerfectIntensity,
             );
             this.lastFlashColor = COLORS.strikeLinePerfect;
-            spawnBurstParticles(this, centerX, strikeLineY, COLORS.veinGold, 20, 260);
+            spawnShockwaveRing(this, centerX, strikeLineY, COLORS.veinGold);
+            spawnBurstParticles(this, centerX, strikeLineY, COLORS.veinGold, 26, 300);
             spawnFloatingText(
               this,
               centerX,
               strikeLineY - 24,
               `PERFEITO! +${event.oreGained}`,
               COLORS.textPerfect,
-              25,
+              26,
             );
+            if (event.combo === 5 || event.combo === 10 || event.combo === 15) {
+              const feverLabel =
+                event.combo >= 15
+                  ? '🔥 DEUS DA BROCA!'
+                  : event.combo >= 10
+                    ? '⚡ IMPARÁVEL!'
+                    : '🔥 EM CHAMAS!';
+              triggerHaptic([20, 25, 35]);
+              spawnFloatingText(this, centerX, strikeLineY - 68, feverLabel, COLORS.textPerfect, 22);
+            }
           } else if (event.quality === 'good') {
             this.sfx.playGood(event.combo);
+            triggerHaptic(10);
             this.lastFlashColor = COLORS.strikeLine;
-            spawnBurstParticles(this, centerX, strikeLineY, COLORS.veinCore, 10, 170);
+            spawnBurstParticles(this, centerX, strikeLineY, COLORS.veinCore, 12, 180);
             spawnFloatingText(
               this,
               centerX,
@@ -449,12 +479,15 @@ export class RunScene extends Phaser.Scene {
           } else {
             const heavy = event.damageTaken >= 2;
             this.sfx.playMiss(heavy);
+            triggerHaptic(heavy ? [40, 25, 65] : [30, 20, 30]);
+            this.damageFlashAlpha = heavy ? 0.52 : 0.32;
             this.cameras.main.shake(
               heavy ? RENDER_CONFIG.shakeHeavyDurationMs : RENDER_CONFIG.shakeDamageDurationMs,
               heavy ? RENDER_CONFIG.shakeHeavyIntensity : RENDER_CONFIG.shakeDamageIntensity,
             );
             this.lastFlashColor = COLORS.hazardCore;
-            spawnBurstParticles(this, centerX, strikeLineY, COLORS.hazardCore, heavy ? 22 : 12, 240);
+            spawnShockwaveRing(this, centerX, strikeLineY, COLORS.hazardCore);
+            spawnBurstParticles(this, centerX, strikeLineY, COLORS.hazardCore, heavy ? 28 : 16, 260);
 
             const errorPx =
               event.deltaMs !== null ? deltaMsToErrorPx(event.deltaMs, height) : null;
@@ -866,6 +899,11 @@ export class RunScene extends Phaser.Scene {
       const pulseAlpha = 0.25 + 0.2 * Math.sin(this.time.now / 120);
       this.overlayGraphics.lineStyle(8, COLORS.hazardCore, pulseAlpha);
       this.overlayGraphics.strokeRect(4, 4, width - 8, height - 8);
+    }
+
+    if (this.damageFlashAlpha > 0.01) {
+      this.overlayGraphics.fillStyle(COLORS.hazardCore, this.damageFlashAlpha);
+      this.overlayGraphics.fillRect(0, 0, width, height);
     }
 
     if (showFatalAnnotation) {

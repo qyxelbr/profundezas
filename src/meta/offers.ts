@@ -1,4 +1,4 @@
-// Catálogo central de monetização — toda oferta da UI lê exclusivamente daqui (AGENTS.md #7)
+// Catálogo central de monetização em R$ (BRL) — toda oferta da UI lê exclusivamente daqui (AGENTS.md #7)
 
 import { ECONOMY } from './economy.ts';
 
@@ -9,7 +9,7 @@ export interface ShopOffer {
   category: OfferCategory;
   title: string;
   subtitle: string;
-  priceUsd: number;
+  priceBrl: number;
   priceDisplay: string;
   gemsGranted: number;
   energyGranted: number;
@@ -20,7 +20,7 @@ export interface ShopOffer {
   isBestValue?: boolean;
 }
 
-/** Loja em 3 tiers com isco no tier médio (SPEC-psych #21) + ofertas de conversão */
+/** Loja em 3 tiers com isco no tier médio (SPEC-psych #21) + ofertas de conversão em R$ (Pix) */
 export const SHOP_OFFERS: readonly ShopOffer[] = [
   // 3 tiers de gemas (pequeno, médio isco mal posicionado, grande melhor valor)
   {
@@ -28,8 +28,8 @@ export const SHOP_OFFERS: readonly ShopOffer[] = [
     category: 'gem_tier',
     title: 'Bolsa de Gemas',
     subtitle: '120 Gemas',
-    priceUsd: 1.99,
-    priceDisplay: '$1,99',
+    priceBrl: 9.9,
+    priceDisplay: 'R$ 9,90',
     gemsGranted: 120,
     energyGranted: 0,
   },
@@ -38,8 +38,8 @@ export const SHOP_OFFERS: readonly ShopOffer[] = [
     category: 'gem_tier',
     title: 'Baú de Gemas',
     subtitle: '520 Gemas',
-    priceUsd: 9.99,
-    priceDisplay: '$9,99',
+    priceBrl: 39.9,
+    priceDisplay: 'R$ 39,90',
     gemsGranted: 520,
     energyGranted: 0,
     isDecoy: true,
@@ -49,8 +49,8 @@ export const SHOP_OFFERS: readonly ShopOffer[] = [
     category: 'gem_tier',
     title: 'Cofre Abissal',
     subtitle: '1.350 Gemas (+260% valor)',
-    priceUsd: 14.99,
-    priceDisplay: '$14,99',
+    priceBrl: 49.9,
+    priceDisplay: 'R$ 49,90',
     gemsGranted: 1350,
     energyGranted: 0,
     badge: 'MELHOR VALOR',
@@ -62,8 +62,8 @@ export const SHOP_OFFERS: readonly ShopOffer[] = [
     category: 'starter_pack',
     title: 'Pack do Perfurador (72h)',
     subtitle: '350 Gemas + 5 Energia + 1 Freeze de Streak',
-    priceUsd: 2.99,
-    priceDisplay: '$2,99',
+    priceBrl: 12.9,
+    priceDisplay: 'R$ 12,90',
     gemsGranted: 350,
     energyGranted: 5,
     badge: 'OFERTA ÚNICA 72H',
@@ -74,8 +74,8 @@ export const SHOP_OFFERS: readonly ShopOffer[] = [
     category: 'season_pass',
     title: 'Passe de Temporada',
     subtitle: 'Desbloqueia recompensas VIP (já começa no Tier 2!)',
-    priceUsd: 9.99,
-    priceDisplay: '$9,99',
+    priceBrl: 29.9,
+    priceDisplay: 'R$ 29,90',
     gemsGranted: 200,
     energyGranted: 0,
     grantsSeasonPass: true,
@@ -87,8 +87,8 @@ export const SHOP_OFFERS: readonly ShopOffer[] = [
     category: 'subscription',
     title: 'Clube Subterrâneo VIP',
     subtitle: 'Sem anúncios + 100 gemas/dia + Energia Máx. +2',
-    priceUsd: 6.99,
-    priceDisplay: '$6,99/mês',
+    priceBrl: 19.9,
+    priceDisplay: 'R$ 19,90/mês',
     gemsGranted: 100,
     energyGranted: 2,
     grantsVip: true,
@@ -100,8 +100,8 @@ export const SHOP_OFFERS: readonly ShopOffer[] = [
     category: 'energy',
     title: 'Carga Térmica',
     subtitle: '+5 Energia imediata',
-    priceUsd: 0.99,
-    priceDisplay: '$0,99',
+    priceBrl: 4.9,
+    priceDisplay: 'R$ 4,90',
     gemsGranted: 0,
     energyGranted: 5,
   },

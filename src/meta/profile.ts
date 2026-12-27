@@ -305,7 +305,7 @@ export function applyPurchasedOffer(
   next = trackMetric(next, {
     type: 'offer_purchased',
     timestampMs: nowMs,
-    payload: { offerId: offer.id, priceUsd: offer.priceUsd },
+    payload: { offerId: offer.id, priceBrl: offer.priceBrl },
   });
 
   return { success: true, profile: next };
