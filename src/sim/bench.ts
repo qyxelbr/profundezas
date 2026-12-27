@@ -119,10 +119,11 @@ export function runBotBenchmark(options: BenchOptions = {}): BenchSummary {
 }
 
 // Execução direta via `pnpm sim:bench`
+const cliArgv = (globalThis as { process?: { argv?: string[] } }).process?.argv;
 const isDirectCli =
-  typeof process !== 'undefined' &&
-  process.argv[1] !== undefined &&
-  process.argv[1].replace(/\\/g, '/').endsWith('src/sim/bench.ts');
+  cliArgv !== undefined &&
+  cliArgv[1] !== undefined &&
+  cliArgv[1].replace(/\\/g, '/').endsWith('src/sim/bench.ts');
 
 if (isDirectCli) {
   const summary = runBotBenchmark();
