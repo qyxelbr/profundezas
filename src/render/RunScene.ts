@@ -188,8 +188,16 @@ export class RunScene extends Phaser.Scene {
     this.input.keyboard?.on('keydown-DOWN', () => this.handlePrimaryInput());
 
     this.mode = 'idle';
+    this.setPlayHudVisible(false);
     this.calloutText.setVisible(false);
     this.drawPlayingFrame();
+  }
+
+  private setPlayHudVisible(visible: boolean): void {
+    this.depthText.setVisible(visible);
+    this.stratumText.setVisible(visible);
+    this.oreText.setVisible(visible);
+    this.comboText.setVisible(visible);
   }
 
   public beginExternalRun(seed: number, pbMeters: number): void {
@@ -233,6 +241,7 @@ export class RunScene extends Phaser.Scene {
     this.lastFlashColor = null;
 
     this.replayBanner.setVisible(false);
+    this.setPlayHudVisible(true);
     this.calloutText.setVisible(true);
 
     const events = this.bridge.start(this.currentSeed, this.visualPb);
@@ -382,10 +391,10 @@ export class RunScene extends Phaser.Scene {
               triggerHaptic([20, 20, 40]);
               const feverLabel =
                 event.combo >= 15
-                  ? '🔥 HIPERBROCA!'
+                  ? 'HIPERBROCA!'
                   : event.combo >= 10
-                    ? '⚡ OVERDRIVE!'
-                    : '🔥 EM CHAMAS!';
+                    ? 'OVERDRIVE!'
+                    : 'EM CHAMAS!';
               spawnFloatingText(this, centerX, strikeLineY - 72, feverLabel, COLORS.textPerfect, 24);
             }
           } else if (event.quality === 'good') {
@@ -590,6 +599,7 @@ export class RunScene extends Phaser.Scene {
     this.mode = 'finished';
     this.replayBanner.setVisible(false);
     this.calloutText.setVisible(false);
+    this.setPlayHudVisible(false);
 
     const marker = this.replay.getFatalMarker();
     if (this.hooks.onRunFinished) {
@@ -636,7 +646,7 @@ export class RunScene extends Phaser.Scene {
     this.stratumText.setText(
       gap > 0
         ? `${stratum.name} • FALTAM ${gap.toFixed(1)}m P/ RECORDE`
-        : `${stratum.name} • 👑 NOVO RECORDE!`,
+        : `${stratum.name} • NOVO RECORDE`,
     );
     this.oreText.setText(`◆ ${this.visualOre}`);
     this.comboText.setText(this.visualCombo > 1 ? `${this.visualCombo}x` : '');
@@ -809,14 +819,16 @@ export class RunScene extends Phaser.Scene {
       }
     }
 
-    // 4. Overlay: barra de vida, clímax, flash de dano e marcador do erro em pixels
+    // 4. Overlay: barra de vida (somente durante a partida), clímax, flash de dano e marcador de erro
     this.overlayGraphics.clear();
-    const healthStartX = centerX - 42;
-    const healthY = 96;
-    for (let i = 0; i < INITIAL_HEALTH; i++) {
-      const alive = i < this.visualHealth;
-      this.overlayGraphics.fillStyle(alive ? COLORS.hazardCore : 0x334155, alive ? 1 : 0.4);
-      this.overlayGraphics.fillRoundedRect(healthStartX + i * 30, healthY, 24, 9, 4);
+    if (this.mode === 'playing' || this.mode === 'replaying') {
+      const healthStartX = centerX - 42;
+      const healthY = 96;
+      for (let i = 0; i < INITIAL_HEALTH; i++) {
+        const alive = i < this.visualHealth;
+        this.overlayGraphics.fillStyle(alive ? COLORS.hazardCore : 0x334155, alive ? 1 : 0.4);
+        this.overlayGraphics.fillRoundedRect(healthStartX + i * 30, healthY, 24, 9, 4);
+      }
     }
 
     const inClimax =
