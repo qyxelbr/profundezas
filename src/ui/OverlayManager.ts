@@ -35,8 +35,6 @@ import {
   type PlayerProfile,
 } from '../meta/profile.ts';
 import {
-  COMPANION_NAME,
-  COMPANION_TITLE,
   computeScheduledNotifications,
   getCompanionLine,
   getStreakStatus,
@@ -264,7 +262,19 @@ export class OverlayManager {
     const offer = getOfferById(offerId);
     if (!offer) return;
 
-    // Tenta gerar cobrança Pix real via Cloudflare Pages Function (/api/pix/create -> Mercado Pago)
+    // Abre modal de carregamento em 0ms para resposta instantânea ao toque
+    const loadingOverlay = document.createElement('div');
+    loadingOverlay.className = 'ad-modal';
+    loadingOverlay.innerHTML = `
+      <div class="ad-box" style="border-color:#38bdf8;">
+        <span class="badge green">PIX INSTANTÂNEO</span>
+        <h3 style="margin:12px 0 6px;">Gerando seu Pix...</h3>
+        <div style="font-size:20px;font-weight:900;color:#facc15;">${offer.priceDisplay}</div>
+        <p class="small-muted" style="margin-top:8px;">Conectando ao Mercado Pago em 1 segundo...</p>
+      </div>
+    `;
+    document.body.appendChild(loadingOverlay);
+
     try {
       const res = await fetch('/api/pix/create', {
         method: 'POST',
@@ -272,11 +282,14 @@ export class OverlayManager {
         body: JSON.stringify({ offerId }),
       });
 
+      loadingOverlay.remove();
+
       if (res.ok) {
         const pix = (await res.json()) as {
           paymentId: string;
           qrCode: string;
           qrCodeBase64: string;
+          ticketUrl?: string;
           amountBrl: number;
         };
         const approved = await this.presentPixPaymentModal(offer.title, offer.priceDisplay, pix);
@@ -299,7 +312,7 @@ export class OverlayManager {
       this.showToast(err.error ?? 'Erro ao gerar Pix. Tente novamente.');
       return;
     } catch {
-      // Fallback apenas para ambiente local sem Pages Functions (pnpm dev)
+      loadingOverlay.remove();
       const tx = await this.iapProvider.purchaseOffer(offerId);
       if (!tx.success) return;
       const applied = applyPurchasedOffer(this.profile, offerId, Date.now());
@@ -315,7 +328,7 @@ export class OverlayManager {
   private presentPixPaymentModal(
     title: string,
     priceDisplay: string,
-    pix: { paymentId: string; qrCode: string; qrCodeBase64: string },
+    pix: { paymentId: string; qrCode: string; qrCodeBase64: string; ticketUrl?: string },
   ): Promise<boolean> {
     return new Promise((resolve) => {
       const overlay = document.createElement('div');
@@ -330,19 +343,46 @@ export class OverlayManager {
         resolve(ok);
       };
 
+      const checkPaymentNow = async (manual = false) => {
+        const statusEl = overlay.querySelector('#pix-status-msg');
+        if (manual && statusEl) {
+          statusEl.textContent = 'Verificando pagamento no Mercado Pago...';
+        }
+        try {
+          const r = await fetch(`/api/pix/status?id=${encodeURIComponent(pix.paymentId)}`);
+          if (!r.ok) return;
+          const data = (await r.json()) as { status?: string };
+          if (data.status === 'approved') {
+            finish(true);
+          } else if (data.status === 'rejected' || data.status === 'cancelled') {
+            if (statusEl) statusEl.textContent = 'Pagamento cancelado ou recusado.';
+          } else if (manual && statusEl) {
+            statusEl.textContent = 'Ainda aguardando confirmação do banco (tente em 2s)...';
+          }
+        } catch {
+          // Mantém verificação silenciosa em caso de oscilação
+        }
+      };
+
       overlay.innerHTML = `
         <div class="ad-box" style="border-color:#38bdf8;">
           <span class="badge green">PIX INSTANTÂNEO • MERCADO PAGO</span>
-          <h3 style="margin:10px 0 4px;">${title}</h3>
-          <div style="font-size:22px;font-weight:900;color:#facc15;margin-bottom:10px;">${priceDisplay}</div>
+          <h3 style="margin:8px 0 2px;">${title}</h3>
+          <div style="font-size:24px;font-weight:900;color:#facc15;margin-bottom:8px;">${priceDisplay}</div>
           ${
             pix.qrCodeBase64
-              ? `<img src="data:image/png;base64,${pix.qrCodeBase64}" alt="QR Code Pix" style="width:190px;height:190px;border-radius:12px;background:#fff;padding:8px;" />`
+              ? `<img src="data:image/png;base64,${pix.qrCodeBase64}" alt="QR Code Pix" style="width:175px;height:175px;border-radius:12px;background:#fff;padding:6px;" />`
               : ''
           }
-          <p id="pix-status-msg" class="small-muted" style="margin:10px 0;">Aguardando pagamento Pix... libera automaticamente na hora!</p>
-          <button id="pix-copy-btn" class="btn btn-primary" style="margin-bottom:8px;padding:11px;font-size:14px;">📋 COPIAR CÓDIGO PIX</button>
-          <button id="pix-close-btn" class="btn btn-secondary" style="padding:9px;font-size:12px;">Cancelar</button>
+          <p id="pix-status-msg" class="small-muted" style="margin:8px 0;">Pague no seu banco — libera na hora!</p>
+          <button id="pix-copy-btn" class="btn btn-primary" style="margin-bottom:6px;padding:12px;font-size:15px;">📋 COPIAR CÓDIGO PIX</button>
+          <button id="pix-verify-btn" class="btn btn-ad" style="margin-bottom:6px;padding:10px;font-size:13px;">✅ JÁ PAGUEI — LIBERAR AGORA</button>
+          ${
+            pix.ticketUrl
+              ? `<a href="${pix.ticketUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" style="display:block;text-decoration:none;margin-bottom:6px;padding:8px;font-size:12px;">🔗 Abrir no Mercado Pago</a>`
+              : ''
+          }
+          <button id="pix-close-btn" class="btn btn-secondary" style="padding:8px;font-size:12px;">Cancelar</button>
         </div>
       `;
 
@@ -352,27 +392,20 @@ export class OverlayManager {
         if (navigator.clipboard && pix.qrCode) {
           void navigator.clipboard.writeText(pix.qrCode);
           const btn = overlay.querySelector('#pix-copy-btn');
-          if (btn) btn.textContent = '✅ CÓDIGO PIX COPIADO!';
+          if (btn) btn.textContent = '✅ PIX COPIADO! ABRA SEU BANCO';
         }
+      });
+
+      overlay.querySelector('#pix-verify-btn')?.addEventListener('click', () => {
+        void checkPaymentNow(true);
       });
 
       overlay.querySelector('#pix-close-btn')?.addEventListener('click', () => finish(false));
 
-      const pollTimer = window.setInterval(async () => {
-        try {
-          const r = await fetch(`/api/pix/status?id=${encodeURIComponent(pix.paymentId)}`);
-          if (!r.ok) return;
-          const data = (await r.json()) as { status?: string };
-          if (data.status === 'approved') {
-            finish(true);
-          } else if (data.status === 'rejected' || data.status === 'cancelled') {
-            const msg = overlay.querySelector('#pix-status-msg');
-            if (msg) msg.textContent = 'Pagamento cancelado ou recusado.';
-          }
-        } catch {
-          // Mantém polling silencioso em caso de oscilação de rede móvel
-        }
-      }, 3000);
+      // Polling rápido a cada 1.5s para liberação imediata
+      const pollTimer = window.setInterval(() => {
+        void checkPaymentNow(false);
+      }, 1500);
     });
   }
 
@@ -471,91 +504,55 @@ export class OverlayManager {
     const companionLine = getCompanionLine(context, this.profile.personalBestMeters, this.profile.personalBestMeters);
 
     const artifactCount = this.profile.gacha.ownedIds.length;
-    const artifactPct = Math.round((artifactCount / ECONOMY.artifactSetSize) * 100);
-    const passPct = Math.round((this.profile.seasonPassTier / ECONOMY.seasonPassTotalTiers) * 100);
-    const league = buildWeeklyLeague(this.profile.personalBestMeters, this.profile.leagueTierIndex, getWeeklyLeagueSeed(Date.now()));
-    const daily = getDailyRunSeed(now);
+    const league = buildWeeklyLeague(
+      this.profile.personalBestMeters,
+      this.profile.leagueTierIndex,
+      getWeeklyLeagueSeed(now),
+    );
     const nextMin = Math.ceil(msToNextUnit / 60_000);
 
     return `
-      <div class="ui-shell ui-backdrop">
+      <div class="ui-shell" style="background:linear-gradient(180deg, rgba(8,12,22,0.88) 0%, rgba(8,12,22,0.45) 45%, rgba(8,12,22,0.94) 100%);">
         <div>
           ${this.renderTopBar()}
 
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-            <div>
-              <h1 class="title-xl">PROFUNDEZAS</h1>
-              <div class="small-muted">Recorde: <strong>${this.profile.personalBestMeters.toFixed(1)} m</strong> • Liga ${league.tierName} #${league.playerEntry.rank}</div>
-            </div>
-            <button id="btn-telemetry" class="btn btn-secondary" style="width:auto;padding:6px 10px;font-size:11px;">📊 Funil</button>
-          </div>
-
-          <div class="card">
-            <div class="companion-box">
-              <div class="companion-avatar">🐤</div>
-              <div>
-                <div class="companion-name">${COMPANION_NAME} • ${COMPANION_TITLE}</div>
-                <div class="companion-line">${companionLine}</div>
-              </div>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="progress-row">
-              <span>⚡ Energia ${energy.current}/${energy.max} ${this.profile.isVip ? '<span class="badge gold">VIP</span>' : ''}</span>
-              <span>${
-                freeLeft > 0
-                  ? `<span class="badge green">${freeLeft} runs grátis</span>`
-                  : msToNextUnit > 0
-                    ? `+1 em ${nextMin}m`
-                    : 'CHEIA'
-              }</span>
-            </div>
-            <div class="progress-track">
-              <div class="progress-fill" style="width:${Math.round((energy.current / energy.max) * 100)}%"></div>
-            </div>
-          </div>
-
-          <div class="grid-2">
-            <div class="card" id="open-gacha-card" style="cursor:pointer;margin-bottom:0;">
-              <div class="progress-row">
-                <span>🏺 Artefatos</span>
-                <span>${artifactCount}/${ECONOMY.artifactSetSize}</span>
-              </div>
-              <div class="progress-track">
-                <div class="progress-fill gold" style="width:${artifactPct}%"></div>
-              </div>
-              <div class="small-muted" style="margin-top:5px;">Pity: ${this.profile.gacha.pityCounter}/${ECONOMY.gachaHardPity}</div>
-            </div>
-
-            <div class="card" id="open-pass-card" style="cursor:pointer;margin-bottom:0;">
-              <div class="progress-row">
-                <span>🎟️ Passe S1</span>
-                <span>Tier ${this.profile.seasonPassTier}/${ECONOMY.seasonPassTotalTiers}</span>
-              </div>
-              <div class="progress-track">
-                <div class="progress-fill" style="width:${passPct}%"></div>
-              </div>
-              <div class="small-muted" style="margin-top:5px;">${this.profile.hasSeasonPass ? 'VIP Ativo' : '2 tiers liberados!'}</div>
-            </div>
-          </div>
-
-          <div class="card" style="margin-top:10px;display:flex;justify-content:space-between;align-items:center;">
-            <div>
-              <div style="font-weight:800;font-size:13px;">🗓️ Run Diária (${daily.dateKey})</div>
-              <div class="small-muted">Semente fixa #${daily.seed} • Seu melhor: ${this.profile.dailyBestMeters.toFixed(1)}m</div>
-            </div>
-            <button id="btn-daily-run" class="btn btn-cyan" style="width:auto;padding:8px 12px;font-size:12px;">JOGAR</button>
+          <div style="text-align:center;margin:14px 0 10px;">
+            <div class="badge gold" style="margin-bottom:6px;">RECORDE: ${this.profile.personalBestMeters.toFixed(1)}m • LIGA ${league.tierName.toUpperCase()} #${league.playerEntry.rank}</div>
+            <h1 class="title-xl" style="font-size:34px;text-shadow:0 4px 20px rgba(56,189,248,0.45);">PROFUNDEZAS</h1>
+            <p class="small-muted" style="margin:6px 0 0;font-size:13px;color:#e2e8f0;">
+              Toque quando o cristal ou bomba entrar na linha brilhante!
+            </p>
           </div>
         </div>
 
         <div>
+          <div class="card" style="padding:9px 12px;margin-bottom:8px;">
+            <div class="companion-box">
+              <div class="companion-avatar" style="width:36px;height:36px;font-size:20px;">🐤</div>
+              <div class="companion-line" style="font-size:12px;">${companionLine}</div>
+            </div>
+          </div>
+
+          <div class="card" style="padding:8px 12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:700;">
+            <span>⚡ Energia ${energy.current}/${energy.max}</span>
+            <span>${
+              freeLeft > 0
+                ? `<span class="badge green">${freeLeft} partidas grátis</span>`
+                : msToNextUnit > 0
+                  ? `+1 em ${nextMin}m`
+                  : 'CHEIA'
+            }</span>
+            <button id="btn-daily-run" class="btn btn-cyan" style="width:auto;padding:5px 10px;font-size:11px;">🗓️ Diária</button>
+          </div>
+
           ${this.toastMessage ? `<div class="card highlight" style="text-align:center;padding:8px;font-weight:700;font-size:13px;">${this.toastMessage}</div>` : ''}
-          <button id="btn-play" class="btn btn-primary">⛏️ DESCER AGORA</button>
+
+          <button id="btn-play" class="btn btn-primary" style="padding:18px;font-size:20px;border-radius:16px;">⛏️ JOGAR AGORA</button>
+
           <div class="nav-bar">
-            <button id="nav-gacha" class="btn btn-secondary">🏺 Gacha</button>
-            <button id="nav-league" class="btn btn-secondary">🏆 Liga</button>
-            <button id="nav-shop" class="btn btn-secondary">💎 Loja</button>
+            <button id="nav-gacha" class="btn btn-secondary">🎁 Baús (${artifactCount}/8)</button>
+            <button id="nav-league" class="btn btn-secondary">🏆 Liga #${league.playerEntry.rank}</button>
+            <button id="nav-shop" class="btn btn-secondary">💎 Loja Pix</button>
           </div>
         </div>
       </div>

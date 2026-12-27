@@ -1,7 +1,9 @@
-// Cena principal Phaser 3 — consome exclusivamente SimEvent[] via SimBridge (nunca lê RunState)
+// Cena principal Phaser 3 — rápida, intuitiva, explosiva e com reinício instantâneo
+// Consome exclusivamente SimEvent[] via SimBridge (nunca lê RunState)
 
 import Phaser from 'phaser';
 import {
+  HAZARD_WINDOW_MS,
   INITIAL_HEALTH,
   MAX_RUN_DURATION_MS,
   OBSTACLE_LEAD_TIME_MS,
@@ -57,7 +59,7 @@ export class RunScene extends Phaser.Scene {
   private replay = new ReplayBuffer();
   private hooks: RunSceneHooks;
 
-  // Estado puramente visual reconstruído a partir dos SimEvent[]
+  // Estado puramente visual reconstruído dos eventos
   private mode: SceneMode = 'idle';
   private simElapsedMs = 0;
   private accumulatorMs = 0;
@@ -73,11 +75,13 @@ export class RunScene extends Phaser.Scene {
   private scrollOffset = 0;
   private climaxTimerMs = 0;
   private strikePulse = 0;
+  private drillSwing = 0;
   private hitstopMs = 0;
   private damageFlashAlpha = 0;
   private lastFlashColor: number | null = null;
+  private deathFreezeMs = 0;
 
-  // Controle de reprodução do replay de 1,2s
+  // Replay sob demanda
   private replayCursor = 0;
   private replayHoldMs = 0;
 
@@ -89,12 +93,8 @@ export class RunScene extends Phaser.Scene {
   private stratumText!: Phaser.GameObjects.Text;
   private oreText!: Phaser.GameObjects.Text;
   private comboText!: Phaser.GameObjects.Text;
-  private hintText!: Phaser.GameObjects.Text;
+  private calloutText!: Phaser.GameObjects.Text;
   private replayBanner!: Phaser.GameObjects.Text;
-  private finishGroup!: Phaser.GameObjects.Container;
-  private finishTitle!: Phaser.GameObjects.Text;
-  private finishStats!: Phaser.GameObjects.Text;
-  private finishErrorNote!: Phaser.GameObjects.Text;
 
   constructor(hooks: RunSceneHooks = {}) {
     super({ key: 'RunScene' });
@@ -111,19 +111,21 @@ export class RunScene extends Phaser.Scene {
     this.worldGraphics = this.add.graphics().setDepth(10);
     this.overlayGraphics = this.add.graphics().setDepth(30);
 
-    // HUD superior minimalista (máximo 2 contadores: profundidade e minério)
+    // HUD limpo e gigante de fácil leitura no celular
     this.depthText = this.add
-      .text(width / 2, 34, '0.0 m', {
+      .text(width / 2, 36, '0.0 m', {
         fontFamily: 'system-ui, -apple-system, Segoe UI, sans-serif',
-        fontSize: '36px',
+        fontSize: '42px',
         fontStyle: 'bold',
         color: COLORS.textPrimary,
+        stroke: '#020617',
+        strokeThickness: 6,
       })
       .setOrigin(0.5)
       .setDepth(60);
 
     this.stratumText = this.add
-      .text(width / 2, 68, 'CROSTA • PB 45m', {
+      .text(width / 2, 74, 'RECORDE 45m', {
         fontFamily: 'system-ui, -apple-system, Segoe UI, sans-serif',
         fontSize: '13px',
         fontStyle: 'bold',
@@ -133,38 +135,43 @@ export class RunScene extends Phaser.Scene {
       .setDepth(60);
 
     this.oreText = this.add
-      .text(20, 26, '◆ 0', {
+      .text(18, 24, '◆ 0', {
         fontFamily: 'system-ui, -apple-system, Segoe UI, sans-serif',
-        fontSize: '20px',
+        fontSize: '22px',
         fontStyle: 'bold',
         color: COLORS.textPerfect,
       })
       .setDepth(60);
 
     this.comboText = this.add
-      .text(width - 20, 26, '', {
+      .text(width - 18, 22, '', {
         fontFamily: 'system-ui, -apple-system, Segoe UI, sans-serif',
-        fontSize: '20px',
+        fontSize: '28px',
         fontStyle: 'bold',
-        color: COLORS.textGood,
+        color: COLORS.textPerfect,
+        stroke: '#020617',
+        strokeThickness: 5,
       })
       .setOrigin(1, 0)
       .setDepth(60);
 
-    this.hintText = this.add
-      .text(width / 2, height - 38, 'TOQUE OU ESPAÇO PARA GOLPEAR NA LINHA', {
+    // Dica visual direta no alvo (desaparece depois do primeiro acerto)
+    this.calloutText = this.add
+      .text(width / 2, height * STRIKE_LINE_Y_RATIO + 62, 'TOQUE QUANDO ENTRAR NA ZONA!', {
         fontFamily: 'system-ui, -apple-system, Segoe UI, sans-serif',
-        fontSize: '12px',
+        fontSize: '14px',
         fontStyle: 'bold',
-        color: COLORS.textMuted,
+        color: COLORS.textPerfect,
+        stroke: '#020617',
+        strokeThickness: 4,
       })
       .setOrigin(0.5)
       .setDepth(60);
 
     this.replayBanner = this.add
-      .text(width / 2, 118, '● REPLAY DO ERRO (0.45x)', {
+      .text(width / 2, 118, '● REPLAY DO ERRO (TOQUE P/ SAIR)', {
         fontFamily: 'system-ui, -apple-system, Segoe UI, sans-serif',
-        fontSize: '15px',
+        fontSize: '14px',
         fontStyle: 'bold',
         color: COLORS.textDanger,
         backgroundColor: '#1e1b2e',
@@ -174,120 +181,35 @@ export class RunScene extends Phaser.Scene {
       .setDepth(70)
       .setVisible(false);
 
-    this.buildFinishOverlay();
-
-    // Inputs: toque/clique ou teclado (Espaço / Enter / Seta Baixo)
+    // Controles responsivos: toque em qualquer lugar ou teclado
     this.input.on('pointerdown', () => this.handlePrimaryInput());
     this.input.keyboard?.on('keydown-SPACE', () => this.handlePrimaryInput());
     this.input.keyboard?.on('keydown-ENTER', () => this.handlePrimaryInput());
     this.input.keyboard?.on('keydown-DOWN', () => this.handlePrimaryInput());
-    this.input.keyboard?.on('keydown-R', () => {
-      if (this.mode === 'finished') this.playDeathReplay();
-    });
 
-    // Inicia aguardando o Hub disparar a primeira run (mantém cenário subterrâneo vivo atrás)
     this.mode = 'idle';
-    this.hintText.setVisible(false);
+    this.calloutText.setVisible(false);
     this.drawPlayingFrame();
   }
 
-  /** Inicia uma nova run controlada pela UI/Meta com seed e PB externos */
   public beginExternalRun(seed: number, pbMeters: number): void {
     this.currentSeed = seed;
     this.visualPb = pbMeters;
     this.startNewRun();
   }
 
-  /** Retoma a run atual após anúncio recompensado ou gasto de gemas */
   public reviveCurrentRun(): void {
     const events = this.bridge.revive();
     this.consumeEvents(events);
     this.mode = 'playing';
-    this.finishGroup.setVisible(false);
+    this.deathFreezeMs = 0;
     this.replayBanner.setVisible(false);
-    this.hintText.setVisible(true);
+    this.calloutText.setVisible(false);
     this.updateHud();
   }
 
-  /** Reproduz novamente o replay de 1,2s do erro fatal */
   public playDeathReplay(): void {
     this.startReplayPlayback();
-  }
-
-  private buildFinishOverlay(): void {
-    const { width, height } = RENDER_CONFIG;
-    this.finishGroup = this.add.container(0, 0).setDepth(80).setVisible(false);
-
-    const card = this.add.graphics();
-    card.fillStyle(0x0f172a, 0.92);
-    card.lineStyle(2, COLORS.strikeLine, 0.7);
-    card.fillRoundedRect(36, 175, width - 72, 300, 18);
-    card.strokeRoundedRect(36, 175, width - 72, 300, 18);
-
-    this.finishTitle = this.add
-      .text(width / 2, 214, 'RUN ENCERRADA', {
-        fontFamily: 'system-ui, -apple-system, Segoe UI, sans-serif',
-        fontSize: '26px',
-        fontStyle: 'bold',
-        color: COLORS.textPrimary,
-      })
-      .setOrigin(0.5);
-
-    this.finishErrorNote = this.add
-      .text(width / 2, 254, '', {
-        fontFamily: 'system-ui, -apple-system, Segoe UI, sans-serif',
-        fontSize: '16px',
-        fontStyle: 'bold',
-        color: COLORS.textDanger,
-      })
-      .setOrigin(0.5);
-
-    this.finishStats = this.add
-      .text(width / 2, 326, '', {
-        fontFamily: 'system-ui, -apple-system, Segoe UI, sans-serif',
-        fontSize: '18px',
-        color: COLORS.textPrimary,
-        align: 'center',
-        lineSpacing: 8,
-      })
-      .setOrigin(0.5);
-
-    const replayBtn = this.add
-      .text(width / 2, 412, '[R] VER REPLAY DO ERRO', {
-        fontFamily: 'system-ui, -apple-system, Segoe UI, sans-serif',
-        fontSize: '14px',
-        fontStyle: 'bold',
-        color: COLORS.textGood,
-        backgroundColor: '#1e293b',
-        padding: { x: 14, y: 8 },
-      })
-      .setOrigin(0.5)
-      .setInteractive({ useHandCursor: true });
-
-    replayBtn.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
-      pointer.event.stopPropagation();
-      this.startReplayPlayback();
-    });
-
-    const retryHint = this.add
-      .text(width / 2, 452, 'TOQUE OU ESPAÇO PARA NOVA DESCIDA', {
-        fontFamily: 'system-ui, -apple-system, Segoe UI, sans-serif',
-        fontSize: '13px',
-        fontStyle: 'bold',
-        color: COLORS.textPerfect,
-      })
-      .setOrigin(0.5);
-
-    // Mantém o card acima da linha de golpe para o erro em pixels continuar visível abaixo
-    this.finishGroup.add([
-      card,
-      this.finishTitle,
-      this.finishErrorNote,
-      this.finishStats,
-      replayBtn,
-      retryHint,
-    ]);
-    void height;
   }
 
   private startNewRun(): void {
@@ -304,15 +226,15 @@ export class RunScene extends Phaser.Scene {
     this.replay.clear();
     this.climaxTimerMs = 0;
     this.strikePulse = 0;
+    this.drillSwing = 0;
     this.hitstopMs = 0;
     this.damageFlashAlpha = 0;
+    this.deathFreezeMs = 0;
     this.lastFlashColor = null;
 
     this.replayBanner.setVisible(false);
-    this.finishGroup.setVisible(false);
-    this.hintText.setVisible(true);
+    this.calloutText.setVisible(true);
 
-    // Seed recebida externamente pelo perfil/Run Diária
     const events = this.bridge.start(this.currentSeed, this.visualPb);
     this.consumeEvents(events);
     this.updateHud();
@@ -321,12 +243,12 @@ export class RunScene extends Phaser.Scene {
   private handlePrimaryInput(): void {
     this.sfx.unlock();
 
-    if (this.mode === 'idle') {
-      return;
-    }
+    if (this.mode === 'idle') return;
 
     if (this.mode === 'playing') {
+      if (this.deathFreezeMs > 0) return;
       this.strikePulse = 1;
+      this.drillSwing = 1;
       const events = this.bridge.strike();
       this.consumeEvents(events);
       this.updateHud();
@@ -334,25 +256,28 @@ export class RunScene extends Phaser.Scene {
     }
 
     if (this.mode === 'replaying') {
-      // Permite pular o replay direto para o resumo
       this.enterFinishedScreen();
-      return;
-    }
-
-    if (this.mode === 'finished') {
-      // Quando há UI externa (OverlayManager), ela controla a tela de resultado
-      if (!this.hooks.onRunFinished) {
-        this.startNewRun();
-      }
     }
   }
 
   override update(_time: number, deltaMs: number): void {
     const clampedDelta = Math.min(deltaMs, 64);
-    this.strikePulse = Math.max(0, this.strikePulse - clampedDelta / 160);
+    this.strikePulse = Math.max(0, this.strikePulse - clampedDelta / 150);
+    this.drillSwing = Math.max(0, this.drillSwing - clampedDelta / 130);
     this.damageFlashAlpha = Math.max(0, this.damageFlashAlpha - clampedDelta / 220);
 
-    // Hitstop tátil (congela frame brevemente em acertos perfeitos para sensação de impacto)
+    // Breve impacto de morte (320ms) antes de abrir o resultado — zero lentidão!
+    if (this.deathFreezeMs > 0) {
+      this.deathFreezeMs = Math.max(0, this.deathFreezeMs - clampedDelta);
+      const frames = this.replay.getFrames();
+      const lastFrame = frames[frames.length - 1];
+      if (lastFrame) this.drawReplayFrame(lastFrame, true);
+      if (this.deathFreezeMs === 0) {
+        this.enterFinishedScreen();
+      }
+      return;
+    }
+
     if (this.hitstopMs > 0 && this.mode === 'playing') {
       this.hitstopMs = Math.max(0, this.hitstopMs - clampedDelta);
       this.drawPlayingFrame();
@@ -360,19 +285,18 @@ export class RunScene extends Phaser.Scene {
     }
 
     if (this.mode === 'idle') {
-      this.scrollOffset += clampedDelta * 0.04;
+      this.scrollOffset += clampedDelta * 0.16;
       this.drawPlayingFrame();
       return;
     }
 
     if (this.mode === 'playing') {
       this.accumulatorMs += clampedDelta;
-      while (this.accumulatorMs >= SIM_STEP_MS && this.mode === 'playing') {
+      const speedBoost = 1 + Math.min(this.visualCombo, 15) * 0.08;
+      while (this.accumulatorMs >= SIM_STEP_MS && this.mode === 'playing' && this.deathFreezeMs === 0) {
         this.accumulatorMs -= SIM_STEP_MS;
         this.simElapsedMs += SIM_STEP_MS;
-
-        // Aproxima scroll visual usando a variação de profundidade recebida por eventos
-        this.scrollOffset += 2.6;
+        this.scrollOffset += 5.2 * speedBoost;
         const events = this.bridge.step();
         this.consumeEvents(events);
         this.recordReplaySnapshot();
@@ -389,7 +313,6 @@ export class RunScene extends Phaser.Scene {
       return;
     }
 
-    // Modo 'finished': mantém o frame final congelado com o marcador do pixel do erro
     const frames = this.replay.getFrames();
     const lastFrame = frames[frames.length - 1];
     if (lastFrame) {
@@ -434,9 +357,10 @@ export class RunScene extends Phaser.Scene {
           }
 
           if (event.quality === 'perfect') {
+            this.calloutText.setVisible(false);
             this.sfx.playPerfect(event.combo);
             triggerHaptic(18);
-            this.hitstopMs = 32;
+            this.hitstopMs = 28;
             triggerCameraPunch(this, event.combo >= 5 ? 1.06 : 1.04);
             this.cameras.main.shake(
               RENDER_CONFIG.shakePerfectDurationMs,
@@ -444,43 +368,45 @@ export class RunScene extends Phaser.Scene {
             );
             this.lastFlashColor = COLORS.strikeLinePerfect;
             spawnShockwaveRing(this, centerX, strikeLineY, COLORS.veinGold);
-            spawnBurstParticles(this, centerX, strikeLineY, COLORS.veinGold, 26, 300);
+            spawnBurstParticles(this, centerX, strikeLineY, COLORS.veinGold, 28, 320);
             spawnFloatingText(
               this,
               centerX,
-              strikeLineY - 24,
-              `PERFEITO! +${event.oreGained}`,
+              strikeLineY - 26,
+              `CRIT! +${event.oreGained}`,
               COLORS.textPerfect,
-              26,
+              28,
             );
             if (event.combo === 5 || event.combo === 10 || event.combo === 15) {
+              this.sfx.playFever();
+              triggerHaptic([20, 20, 40]);
               const feverLabel =
                 event.combo >= 15
-                  ? '🔥 DEUS DA BROCA!'
+                  ? '🔥 HIPERBROCA!'
                   : event.combo >= 10
-                    ? '⚡ IMPARÁVEL!'
+                    ? '⚡ OVERDRIVE!'
                     : '🔥 EM CHAMAS!';
-              triggerHaptic([20, 25, 35]);
-              spawnFloatingText(this, centerX, strikeLineY - 68, feverLabel, COLORS.textPerfect, 22);
+              spawnFloatingText(this, centerX, strikeLineY - 72, feverLabel, COLORS.textPerfect, 24);
             }
           } else if (event.quality === 'good') {
+            this.calloutText.setVisible(false);
             this.sfx.playGood(event.combo);
             triggerHaptic(10);
             this.lastFlashColor = COLORS.strikeLine;
-            spawnBurstParticles(this, centerX, strikeLineY, COLORS.veinCore, 12, 180);
+            spawnBurstParticles(this, centerX, strikeLineY, COLORS.veinCore, 14, 200);
             spawnFloatingText(
               this,
               centerX,
-              strikeLineY - 20,
-              `BOM +${event.oreGained}`,
+              strikeLineY - 22,
+              `+${event.oreGained}`,
               COLORS.textGood,
-              20,
+              22,
             );
           } else {
             const heavy = event.damageTaken >= 2;
             this.sfx.playMiss(heavy);
             triggerHaptic(heavy ? [40, 25, 65] : [30, 20, 30]);
-            this.damageFlashAlpha = heavy ? 0.52 : 0.32;
+            this.damageFlashAlpha = heavy ? 0.55 : 0.34;
             this.cameras.main.shake(
               heavy ? RENDER_CONFIG.shakeHeavyDurationMs : RENDER_CONFIG.shakeDamageDurationMs,
               heavy ? RENDER_CONFIG.shakeHeavyIntensity : RENDER_CONFIG.shakeDamageIntensity,
@@ -492,13 +418,13 @@ export class RunScene extends Phaser.Scene {
             const errorPx =
               event.deltaMs !== null ? deltaMsToErrorPx(event.deltaMs, height) : null;
             const nearLabel =
-              errorPx !== null && Math.abs(errorPx) <= 24
-                ? `POR ${Math.max(1, Math.abs(errorPx))} px! -${event.damageTaken}`
+              errorPx !== null && Math.abs(errorPx) <= 28
+                ? `POR ${Math.max(1, Math.abs(errorPx))} px!`
                 : heavy
-                  ? `GÁS! -${event.damageTaken}`
+                  ? `BOMBA! -${event.damageTaken}`
                   : `ERROU! -${event.damageTaken}`;
 
-            spawnFloatingText(this, centerX, strikeLineY - 26, nearLabel, COLORS.textDanger, 22);
+            spawnFloatingText(this, centerX, strikeLineY - 26, nearLabel, COLORS.textDanger, 24);
 
             if (event.health <= 0) {
               this.replay.setFatalMarker({
@@ -522,6 +448,8 @@ export class RunScene extends Phaser.Scene {
 
           const heavy = event.damageTaken >= 2;
           this.sfx.playMiss(heavy);
+          triggerHaptic(heavy ? [40, 25, 65] : [25, 20, 25]);
+          this.damageFlashAlpha = heavy ? 0.55 : 0.32;
           this.cameras.main.shake(
             heavy ? RENDER_CONFIG.shakeHeavyDurationMs : RENDER_CONFIG.shakeDamageDurationMs,
             heavy ? RENDER_CONFIG.shakeHeavyIntensity : RENDER_CONFIG.shakeDamageIntensity,
@@ -532,14 +460,14 @@ export class RunScene extends Phaser.Scene {
             this,
             centerX,
             strikeLineY - 22,
-            heavy ? `GÁS PASSOU! -${event.damageTaken}` : `PASSOU! -${event.damageTaken}`,
+            heavy ? `EXPLODIU! -${event.damageTaken}` : `PASSOU! -${event.damageTaken}`,
             COLORS.textDanger,
-            21,
+            22,
           );
 
           if (event.health <= 0) {
             const missOffsetMs =
-              event.obstacleType === 'hazard' ? 120 : VEIN_GOOD_WINDOW_MS;
+              event.obstacleType === 'hazard' ? HAZARD_WINDOW_MS : VEIN_GOOD_WINDOW_MS;
             const errorPx = deltaMsToErrorPx(missOffsetMs, height);
             this.replay.setFatalMarker({
               errorPx,
@@ -556,14 +484,15 @@ export class RunScene extends Phaser.Scene {
           this.visualDepth = event.depth;
           this.visualCombo = 0;
           this.finishReason = null;
-          // Limpa obstáculos visuais que já ficaram para trás na janela de graça
           for (const [id, obs] of this.obstacles) {
             if (obs.hitAtMs <= event.elapsed + 750) {
               this.obstacles.delete(id);
             }
           }
-          spawnBurstParticles(this, centerX, strikeLineY, COLORS.strikeLinePerfect, 24, 240);
-          spawnFloatingText(this, centerX, strikeLineY - 30, 'REVIVIDO!', COLORS.textPerfect, 26);
+          this.sfx.playFever();
+          spawnShockwaveRing(this, centerX, strikeLineY, COLORS.strikeLinePerfect);
+          spawnBurstParticles(this, centerX, strikeLineY, COLORS.strikeLinePerfect, 28, 280);
+          spawnFloatingText(this, centerX, strikeLineY - 30, 'REVIVIDO!', COLORS.textPerfect, 28);
           break;
         }
         case 'run_finished': {
@@ -580,7 +509,8 @@ export class RunScene extends Phaser.Scene {
           if (event.reason === 'death') {
             this.sfx.playDeath();
             this.recordReplaySnapshot();
-            this.startReplayPlayback();
+            // Impacto rápido de 320ms mostrando o pixel do erro — depois abre resultado na hora (replay fica no botão!)
+            this.deathFreezeMs = 320;
           } else {
             this.enterFinishedScreen();
           }
@@ -589,7 +519,6 @@ export class RunScene extends Phaser.Scene {
       }
     }
 
-    // Limpa obstáculos muito antigos que já saíram da tela
     for (const [id, obs] of this.obstacles) {
       if (obs.resolved && this.simElapsedMs - obs.hitAtMs > 500) {
         this.obstacles.delete(id);
@@ -630,8 +559,7 @@ export class RunScene extends Phaser.Scene {
     this.mode = 'replaying';
     this.replayCursor = 0;
     this.replayHoldMs = 0;
-    this.finishGroup.setVisible(false);
-    this.hintText.setVisible(false);
+    this.calloutText.setVisible(false);
     this.replayBanner.setVisible(true);
   }
 
@@ -650,11 +578,10 @@ export class RunScene extends Phaser.Scene {
       return;
     }
 
-    // Congela no instante fatal exibindo a medição exata em pixels
     const finalFrame = frames[frames.length - 1]!;
     this.drawReplayFrame(finalFrame, true);
     this.replayHoldMs += deltaMs;
-    if (this.replayHoldMs >= 950) {
+    if (this.replayHoldMs >= 750) {
       this.enterFinishedScreen();
     }
   }
@@ -662,12 +589,10 @@ export class RunScene extends Phaser.Scene {
   private enterFinishedScreen(): void {
     this.mode = 'finished';
     this.replayBanner.setVisible(false);
-    this.hintText.setVisible(false);
+    this.calloutText.setVisible(false);
 
     const marker = this.replay.getFatalMarker();
     if (this.hooks.onRunFinished) {
-      // Mantém o canvas congelado no frame fatal com o marcador de pixels e entrega o controle ao OverlayManager
-      this.finishGroup.setVisible(false);
       this.hooks.onRunFinished({
         depthMeters: this.visualDepth,
         rawOre: this.visualOre,
@@ -676,38 +601,10 @@ export class RunScene extends Phaser.Scene {
         errorPx: marker ? marker.errorPx : null,
         errorDir: marker ? (marker.errorPx >= 0 ? 'tarde' : 'cedo') : null,
       });
-      return;
     }
-
-    this.finishGroup.setVisible(true);
-    const isNearPb = this.visualPb - this.visualDepth > 0 && this.visualPb - this.visualDepth < 15;
-
-    this.finishTitle.setText(
-      this.finishReason === 'timeout' ? 'ESTRATO CONCLUÍDO!' : 'PERFURAÇÃO INTERROMPIDA',
-    );
-
-    if (marker && this.finishReason === 'death') {
-      const px = Math.max(1, Math.abs(marker.errorPx));
-      const dir = marker.errorPx >= 0 ? 'tarde' : 'cedo';
-      const pbNote = isNearPb
-        ? ` • Faltaram ${(this.visualPb - this.visualDepth).toFixed(1)}m p/ PB!`
-        : '';
-      this.finishErrorNote.setText(`ERRO POR ${px} px (${dir})${pbNote}`);
-    } else {
-      this.finishErrorNote.setText('SOBREVIVEU ATÉ O LIMITE DE 120s!');
-    }
-
-    this.finishStats.setText(
-      [
-        `Profundidade: ${this.visualDepth.toFixed(1)} m   (PB: ${this.visualPb} m)`,
-        `Minério coletado: ◆ ${this.visualOre}`,
-        `Combo máximo: ${this.visualMaxCombo}x`,
-      ].join('\n'),
-    );
   }
 
   private updateClimaxFeedback(deltaMs: number): void {
-    // Pico garantido nos últimos 5s da run ou com 1 de vida (SPEC-psych #5)
     const inFinalFiveSeconds =
       this.simElapsedMs >= MAX_RUN_DURATION_MS - RENDER_CONFIG.climaxFinalWindowMs;
     const inLastHealth = this.visualHealth === 1;
@@ -718,7 +615,7 @@ export class RunScene extends Phaser.Scene {
     }
 
     this.climaxTimerMs += deltaMs;
-    if (this.climaxTimerMs >= 420) {
+    if (this.climaxTimerMs >= 380) {
       this.climaxTimerMs = 0;
       this.sfx.playClimaxPulse();
       spawnBurstParticles(
@@ -726,16 +623,21 @@ export class RunScene extends Phaser.Scene {
         RENDER_CONFIG.width / 2,
         RENDER_CONFIG.height * STRIKE_LINE_Y_RATIO,
         inFinalFiveSeconds ? COLORS.veinGold : COLORS.hazardCore,
-        8,
-        160,
+        10,
+        190,
       );
     }
   }
 
   private updateHud(): void {
     const stratum = getStratumForDepth(this.visualDepth);
-    this.depthText.setText(`${this.visualDepth.toFixed(1)} m`);
-    this.stratumText.setText(`${stratum.name} • PB ${this.visualPb} m`);
+    this.depthText.setText(`${this.visualDepth.toFixed(1)}m`);
+    const gap = this.visualPb - this.visualDepth;
+    this.stratumText.setText(
+      gap > 0
+        ? `${stratum.name} • FALTAM ${gap.toFixed(1)}m P/ RECORDE`
+        : `${stratum.name} • 👑 NOVO RECORDE!`,
+    );
     this.oreText.setText(`◆ ${this.visualOre}`);
     this.comboText.setText(this.visualCombo > 1 ? `${this.visualCombo}x` : '');
   }
@@ -777,19 +679,19 @@ export class RunScene extends Phaser.Scene {
     const shaftRight = centerX + shaftWidth / 2;
     const strikeLineY = height * STRIKE_LINE_Y_RATIO;
     const stratum = getStratumForDepth(frame.depth);
+    const feverMode = this.visualCombo >= 5;
 
-    // 1. Fundo e paredes de estratos em paralaxe
+    // 1. Paredes em paralaxe rápida + linhas de velocidade (speed lines)
     this.bgGraphics.clear();
     this.bgGraphics.fillStyle(stratum.wallColor, 1);
     this.bgGraphics.fillRect(0, 0, width, height);
 
-    this.bgGraphics.fillStyle(COLORS.shaftInner, 1);
+    this.bgGraphics.fillStyle(feverMode ? 0x161224 : COLORS.shaftInner, 1);
     this.bgGraphics.fillRect(shaftLeft, 0, shaftWidth, height);
 
-    // Faixas horizontais de rocha subindo conforme a broca desce
-    const bandSpacing = 64;
+    const bandSpacing = 56;
     const offset = this.scrollOffset % bandSpacing;
-    this.bgGraphics.lineStyle(2, stratum.accentColor, 0.35);
+    this.bgGraphics.lineStyle(2, feverMode ? COLORS.veinGold : stratum.accentColor, feverMode ? 0.35 : 0.4);
     for (let y = -bandSpacing; y < height + bandSpacing; y += bandSpacing) {
       const drawY = y - offset;
       this.bgGraphics.beginPath();
@@ -800,17 +702,26 @@ export class RunScene extends Phaser.Scene {
       this.bgGraphics.strokePath();
     }
 
-    // Trilhos laterais do poço
-    this.bgGraphics.lineStyle(3, stratum.accentColor, 0.75);
+    // Linhas de velocidade verticais dentro do poço para sensação de descida rápida
+    const speedLineOffset = (this.scrollOffset * 2.2) % 140;
+    this.bgGraphics.lineStyle(2, feverMode ? COLORS.veinGold : COLORS.strikeLine, feverMode ? 0.22 : 0.1);
+    for (const lx of [shaftLeft + 26, shaftLeft + 62, shaftRight - 62, shaftRight - 26]) {
+      for (let ly = -140; ly < height + 140; ly += 140) {
+        const y0 = ly - speedLineOffset;
+        this.bgGraphics.lineBetween(lx, y0, lx, y0 + 46);
+      }
+    }
+
+    this.bgGraphics.lineStyle(4, feverMode ? COLORS.veinGold : stratum.accentColor, 0.85);
     this.bgGraphics.lineBetween(shaftLeft, 0, shaftLeft, height);
     this.bgGraphics.lineBetween(shaftRight, 0, shaftRight, height);
 
-    // 2. Linha de golpe e janelas visuais (perfeito / bom)
+    // 2. Zona de impacto luminosa + Broca animada na linha de golpe
     this.worldGraphics.clear();
     const goodBandHalfPx = (VEIN_GOOD_WINDOW_MS / OBSTACLE_LEAD_TIME_MS) * strikeLineY;
     const perfectBandHalfPx = (PERFECT_WINDOW_MS / OBSTACLE_LEAD_TIME_MS) * strikeLineY;
 
-    this.worldGraphics.fillStyle(COLORS.strikeLine, 0.06 + this.strikePulse * 0.14);
+    this.worldGraphics.fillStyle(COLORS.strikeLine, 0.08 + this.strikePulse * 0.16);
     this.worldGraphics.fillRect(
       shaftLeft + 4,
       strikeLineY - goodBandHalfPx,
@@ -818,7 +729,7 @@ export class RunScene extends Phaser.Scene {
       goodBandHalfPx * 2,
     );
 
-    this.worldGraphics.fillStyle(COLORS.strikeLinePerfect, 0.1 + this.strikePulse * 0.22);
+    this.worldGraphics.fillStyle(COLORS.strikeLinePerfect, 0.14 + this.strikePulse * 0.28);
     this.worldGraphics.fillRect(
       shaftLeft + 10,
       strikeLineY - perfectBandHalfPx,
@@ -826,69 +737,86 @@ export class RunScene extends Phaser.Scene {
       perfectBandHalfPx * 2,
     );
 
-    this.worldGraphics.lineStyle(3 + this.strikePulse * 3, COLORS.strikeLine, 0.95);
-    this.worldGraphics.lineBetween(shaftLeft - 8, strikeLineY, shaftRight + 8, strikeLineY);
+    this.worldGraphics.lineStyle(4 + this.strikePulse * 4, feverMode ? COLORS.veinGold : COLORS.strikeLine, 0.98);
+    this.worldGraphics.lineBetween(shaftLeft - 10, strikeLineY, shaftRight + 10, strikeLineY);
 
-    // Broca / marcador central na linha de golpe
-    this.worldGraphics.fillStyle(COLORS.strikeLinePerfect, 0.9);
+    // Lâminas / pinças da broca que fecham no centro a cada golpe
+    const pinchOffset = this.drillSwing * 32;
+    this.worldGraphics.fillStyle(COLORS.strikeLinePerfect, 0.95);
     this.worldGraphics.fillTriangle(
-      shaftLeft - 14,
-      strikeLineY - 8,
-      shaftLeft - 14,
-      strikeLineY + 8,
-      shaftLeft - 2,
+      shaftLeft - 18 + pinchOffset,
+      strikeLineY - 14,
+      shaftLeft - 18 + pinchOffset,
+      strikeLineY + 14,
+      shaftLeft + 10 + pinchOffset,
       strikeLineY,
     );
     this.worldGraphics.fillTriangle(
-      shaftRight + 14,
-      strikeLineY - 8,
-      shaftRight + 14,
-      strikeLineY + 8,
-      shaftRight + 2,
+      shaftRight + 18 - pinchOffset,
+      strikeLineY - 14,
+      shaftRight + 18 - pinchOffset,
+      strikeLineY + 14,
+      shaftRight - 10 - pinchOffset,
       strikeLineY,
     );
 
-    // 3. Obstáculos (vein = cristal azul/dourado, hazard = bolsão de gás/rocha vermelho)
+    // 3. Obstáculos com ANEL DE TIMING que fecha no alvo (100% intuitivo no primeiro segundo!)
     for (const obs of frame.obstacles) {
       if (obs.resolved) continue;
+      const distPx = Math.abs(strikeLineY - obs.y);
+      const inZone = distPx <= goodBandHalfPx;
+      const ringRadius = obstacleRadius + Math.min(48, distPx * 0.26);
 
       if (obs.type === 'vein') {
-        this.worldGraphics.fillStyle(COLORS.veinGlow, 0.25);
+        // Anel guia externo que converge pro cristal na hora exata de tocar
+        this.worldGraphics.lineStyle(
+          inZone ? 4 : 2,
+          inZone ? COLORS.veinGold : COLORS.veinCore,
+          inZone ? 0.95 : 0.45,
+        );
+        this.worldGraphics.strokeCircle(centerX, obs.y, ringRadius);
+
+        this.worldGraphics.fillStyle(COLORS.veinGlow, 0.32);
         this.worldGraphics.fillCircle(centerX, obs.y, obstacleRadius + 10);
-        this.worldGraphics.fillStyle(COLORS.veinCore, 1);
+        this.worldGraphics.fillStyle(inZone ? COLORS.veinGold : COLORS.veinCore, 1);
         this.worldGraphics.fillPoints(
           [
-            new Phaser.Geom.Point(centerX, obs.y - obstacleRadius),
-            new Phaser.Geom.Point(centerX + obstacleRadius, obs.y),
-            new Phaser.Geom.Point(centerX, obs.y + obstacleRadius),
-            new Phaser.Geom.Point(centerX - obstacleRadius, obs.y),
+            new Phaser.Geom.Point(centerX, obs.y - obstacleRadius - 2),
+            new Phaser.Geom.Point(centerX + obstacleRadius + 2, obs.y),
+            new Phaser.Geom.Point(centerX, obs.y + obstacleRadius + 2),
+            new Phaser.Geom.Point(centerX - obstacleRadius - 2, obs.y),
           ],
           true,
         );
-        this.worldGraphics.fillStyle(COLORS.veinGold, 0.9);
+        this.worldGraphics.fillStyle(0xffffff, 0.85);
         this.worldGraphics.fillCircle(centerX, obs.y, 9);
       } else {
-        this.worldGraphics.lineStyle(3, COLORS.hazardRing, 0.9);
-        this.worldGraphics.strokeCircle(centerX, obs.y, obstacleRadius + 7);
-        this.worldGraphics.fillStyle(COLORS.hazardGlow, 0.3);
-        this.worldGraphics.fillCircle(centerX, obs.y, obstacleRadius + 4);
+        // Rocha explosiva: precisa ser quebrada na janela exata (anel laranja-ouro quando entra na mira)
+        const inHazardZone = distPx <= (HAZARD_WINDOW_MS / OBSTACLE_LEAD_TIME_MS) * strikeLineY;
+        this.worldGraphics.lineStyle(
+          inHazardZone ? 5 : 3,
+          inHazardZone ? COLORS.veinGold : COLORS.hazardRing,
+          0.95,
+        );
+        this.worldGraphics.strokeCircle(centerX, obs.y, ringRadius);
+        this.worldGraphics.fillStyle(COLORS.hazardGlow, 0.35);
+        this.worldGraphics.fillCircle(centerX, obs.y, obstacleRadius + 6);
         this.worldGraphics.fillStyle(COLORS.hazardCore, 1);
-        this.worldGraphics.fillCircle(centerX, obs.y, obstacleRadius - 2);
-        // Símbolo de alerta "X" interno
-        this.worldGraphics.lineStyle(4, 0x0f172a, 0.95);
-        this.worldGraphics.lineBetween(centerX - 9, obs.y - 9, centerX + 9, obs.y + 9);
-        this.worldGraphics.lineBetween(centerX + 9, obs.y - 9, centerX - 9, obs.y + 9);
+        this.worldGraphics.fillCircle(centerX, obs.y, obstacleRadius);
+        this.worldGraphics.lineStyle(4, 0xfef08a, 0.95);
+        this.worldGraphics.lineBetween(centerX - 10, obs.y - 10, centerX + 10, obs.y + 10);
+        this.worldGraphics.lineBetween(centerX + 10, obs.y - 10, centerX - 10, obs.y + 10);
       }
     }
 
-    // 4. Overlay: barra de vida (3 núcleos), borda de clímax e marcador do erro em pixels
+    // 4. Overlay: barra de vida, clímax, flash de dano e marcador do erro em pixels
     this.overlayGraphics.clear();
-    const healthStartX = centerX - 36;
-    const healthY = 92;
+    const healthStartX = centerX - 42;
+    const healthY = 96;
     for (let i = 0; i < INITIAL_HEALTH; i++) {
       const alive = i < this.visualHealth;
-      this.overlayGraphics.fillStyle(alive ? COLORS.hazardCore : 0x334155, alive ? 1 : 0.45);
-      this.overlayGraphics.fillRoundedRect(healthStartX + i * 26, healthY, 20, 8, 4);
+      this.overlayGraphics.fillStyle(alive ? COLORS.hazardCore : 0x334155, alive ? 1 : 0.4);
+      this.overlayGraphics.fillRoundedRect(healthStartX + i * 30, healthY, 24, 9, 4);
     }
 
     const inClimax =
@@ -896,9 +824,9 @@ export class RunScene extends Phaser.Scene {
       (this.visualHealth === 1 ||
         this.simElapsedMs >= MAX_RUN_DURATION_MS - RENDER_CONFIG.climaxFinalWindowMs);
     if (inClimax) {
-      const pulseAlpha = 0.25 + 0.2 * Math.sin(this.time.now / 120);
-      this.overlayGraphics.lineStyle(8, COLORS.hazardCore, pulseAlpha);
-      this.overlayGraphics.strokeRect(4, 4, width - 8, height - 8);
+      const pulseAlpha = 0.25 + 0.22 * Math.sin(this.time.now / 110);
+      this.overlayGraphics.lineStyle(10, COLORS.hazardCore, pulseAlpha);
+      this.overlayGraphics.strokeRect(5, 5, width - 10, height - 10);
     }
 
     if (this.damageFlashAlpha > 0.01) {
@@ -909,8 +837,8 @@ export class RunScene extends Phaser.Scene {
     if (showFatalAnnotation) {
       const marker = this.replay.getFatalMarker();
       if (marker) {
-        this.overlayGraphics.lineStyle(3, COLORS.hazardCore, 1);
-        this.overlayGraphics.strokeCircle(centerX, marker.obstacleY, obstacleRadius + 10);
+        this.overlayGraphics.lineStyle(4, COLORS.hazardCore, 1);
+        this.overlayGraphics.strokeCircle(centerX, marker.obstacleY, obstacleRadius + 12);
         this.overlayGraphics.lineBetween(
           centerX + obstacleRadius + 16,
           marker.strikeLineY,
@@ -918,8 +846,8 @@ export class RunScene extends Phaser.Scene {
           marker.obstacleY,
         );
         this.overlayGraphics.fillStyle(COLORS.hazardCore, 1);
-        this.overlayGraphics.fillCircle(centerX + obstacleRadius + 16, marker.obstacleY, 4);
-        this.overlayGraphics.fillCircle(centerX + obstacleRadius + 16, marker.strikeLineY, 4);
+        this.overlayGraphics.fillCircle(centerX + obstacleRadius + 16, marker.obstacleY, 5);
+        this.overlayGraphics.fillCircle(centerX + obstacleRadius + 16, marker.strikeLineY, 5);
       }
     }
   }
