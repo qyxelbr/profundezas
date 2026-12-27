@@ -1,0 +1,96 @@
+// Sintetizador procedural Web Audio — zero assets externos, desbloqueio seguro no primeiro toque
+
+export class SoundEngine {
+  private ctx: AudioContext | null = null;
+  private muted = false;
+
+  unlock(): void {
+    if (typeof window === 'undefined') return;
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        this.ctx = new AudioCtx();
+      }
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+  }
+
+  isMuted(): boolean {
+    return this.muted;
+  }
+
+  playPerfect(combo: number): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Tom sobe conforme o combo para reforçar o estado de flow
+    const baseFreq = 520 + Math.min(combo, 20) * 28;
+    this.playTone(baseFreq, 'triangle', 0.09, 0.18, now);
+    this.playTone(baseFreq * 1.5, 'sine', 0.14, 0.14, now + 0.03);
+  }
+
+  playGood(combo: number): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const baseFreq = 340 + Math.min(combo, 15) * 14;
+    this.playTone(baseFreq, 'triangle', 0.08, 0.13, now);
+  }
+
+  playMiss(heavy: boolean): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(heavy ? 140 : 185, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + (heavy ? 0.22 : 0.14));
+
+    gain.gain.setValueAtTime(heavy ? 0.22 : 0.16, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + (heavy ? 0.24 : 0.16));
+
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + (heavy ? 0.25 : 0.17));
+  }
+
+  playClimaxPulse(): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playTone(110, 'sine', 0.16, 0.12, now);
+    this.playTone(880, 'sine', 0.06, 0.06, now + 0.04);
+  }
+
+  playDeath(): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playMiss(true);
+    this.playTone(75, 'sawtooth', 0.38, 0.18, now + 0.05);
+  }
+
+  private playTone(
+    freq: number,
+    type: OscillatorType,
+    durationSec: number,
+    volume: number,
+    startTime: number,
+  ): void {
+    if (!this.ctx) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, startTime);
+    gain.gain.setValueAtTime(volume, startTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, startTime + durationSec);
+
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(startTime);
+    osc.stop(startTime + durationSec + 0.01);
+  }
+}
