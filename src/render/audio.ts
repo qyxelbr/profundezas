@@ -55,6 +55,16 @@ export class SoundEngine {
     this.playTone(1046.5, 'sine', 0.22, 0.22, now + 0.12);
   }
 
+  /** Acorde épico de transição quando o jogador desce para um novo estrato/bioma */
+  playStratumUp(): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.playTone(220, 'triangle', 0.18, 0.16, now);
+    this.playTone(329.63, 'triangle', 0.2, 0.16, now + 0.06);
+    this.playTone(440, 'sine', 0.26, 0.18, now + 0.12);
+    this.playTone(659.25, 'sine', 0.34, 0.16, now + 0.18);
+  }
+
   playMiss(heavy: boolean): void {
     if (this.muted || !this.ctx) return;
     const now = this.ctx.currentTime;

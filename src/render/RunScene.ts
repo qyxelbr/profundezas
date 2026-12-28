@@ -21,7 +21,9 @@ import {
   getStratumForDepth,
   spawnBurstParticles,
   spawnFloatingText,
+  spawnLaserSlash,
   spawnShockwaveRing,
+  spawnStratumBanner,
   triggerCameraPunch,
   triggerHaptic,
 } from './juice.ts';
@@ -78,6 +80,10 @@ export class RunScene extends Phaser.Scene {
   private drillSwing = 0;
   private hitstopMs = 0;
   private damageFlashAlpha = 0;
+  private stratumFlashAlpha = 0;
+  private stratumFlashColor: number = COLORS.strikeLine;
+  private currentStratumName = 'CROSTA';
+  private ambientEmbers: Array<{ x: number; y: number; speed: number; size: number; phase: number }> = [];
   private lastFlashColor: number | null = null;
   private deathFreezeMs = 0;
 
@@ -190,7 +196,25 @@ export class RunScene extends Phaser.Scene {
     this.mode = 'idle';
     this.setPlayHudVisible(false);
     this.calloutText.setVisible(false);
+    this.initAmbientEmbers();
     this.drawPlayingFrame();
+  }
+
+  private initAmbientEmbers(): void {
+    const { width, height } = RENDER_CONFIG;
+    this.ambientEmbers = [];
+    for (let i = 0; i < 24; i++) {
+      // Distribuição determinística visual (sem depender de RNG da simulação)
+      const fracX = ((i * 73) % 100) / 100;
+      const fracY = ((i * 41) % 100) / 100;
+      this.ambientEmbers.push({
+        x: fracX * width,
+        y: fracY * height,
+        speed: 1.4 + (i % 5) * 0.55,
+        size: 1.5 + (i % 3) * 1.1,
+        phase: i * 0.7,
+      });
+    }
   }
 
   private setPlayHudVisible(visible: boolean): void {
@@ -237,6 +261,8 @@ export class RunScene extends Phaser.Scene {
     this.drillSwing = 0;
     this.hitstopMs = 0;
     this.damageFlashAlpha = 0;
+    this.stratumFlashAlpha = 0;
+    this.currentStratumName = 'CROSTA';
     this.deathFreezeMs = 0;
     this.lastFlashColor = null;
 
@@ -274,6 +300,16 @@ export class RunScene extends Phaser.Scene {
     this.strikePulse = Math.max(0, this.strikePulse - clampedDelta / 150);
     this.drillSwing = Math.max(0, this.drillSwing - clampedDelta / 130);
     this.damageFlashAlpha = Math.max(0, this.damageFlashAlpha - clampedDelta / 220);
+    this.stratumFlashAlpha = Math.max(0, this.stratumFlashAlpha - clampedDelta / 420);
+
+    // Atualiza partículas ambientais flutuantes de acordo com velocidade e combo
+    const emberBoost = this.mode === 'playing' ? 1.4 + Math.min(this.visualCombo, 15) * 0.14 : 0.6;
+    for (const ember of this.ambientEmbers) {
+      ember.y -= ember.speed * emberBoost;
+      if (ember.y < -12) {
+        ember.y = RENDER_CONFIG.height + 12;
+      }
+    }
 
     // Breve impacto de morte (320ms) antes de abrir o resultado — zero lentidão!
     if (this.deathFreezeMs > 0) {
@@ -376,8 +412,9 @@ export class RunScene extends Phaser.Scene {
               RENDER_CONFIG.shakePerfectIntensity,
             );
             this.lastFlashColor = COLORS.strikeLinePerfect;
+            spawnLaserSlash(this, centerX, strikeLineY, RENDER_CONFIG.shaftWidth + 32, COLORS.veinGold);
             spawnShockwaveRing(this, centerX, strikeLineY, COLORS.veinGold);
-            spawnBurstParticles(this, centerX, strikeLineY, COLORS.veinGold, 28, 320);
+            spawnBurstParticles(this, centerX, strikeLineY, COLORS.veinGold, 30, 340);
             spawnFloatingText(
               this,
               centerX,
@@ -402,7 +439,8 @@ export class RunScene extends Phaser.Scene {
             this.sfx.playGood(event.combo);
             triggerHaptic(10);
             this.lastFlashColor = COLORS.strikeLine;
-            spawnBurstParticles(this, centerX, strikeLineY, COLORS.veinCore, 14, 200);
+            spawnLaserSlash(this, centerX, strikeLineY, RENDER_CONFIG.shaftWidth, COLORS.veinCore);
+            spawnBurstParticles(this, centerX, strikeLineY, COLORS.veinCore, 16, 210);
             spawnFloatingText(
               this,
               centerX,
@@ -641,6 +679,19 @@ export class RunScene extends Phaser.Scene {
 
   private updateHud(): void {
     const stratum = getStratumForDepth(this.visualDepth);
+
+    // Dispara transição visual + sonora épica sempre que entrar em um novo bioma
+    if (this.mode === 'playing' && stratum.name !== this.currentStratumName) {
+      this.currentStratumName = stratum.name;
+      this.stratumFlashColor = stratum.accentColor;
+      this.stratumFlashAlpha = 0.42;
+      this.sfx.playStratumUp();
+      triggerHaptic([15, 25, 35]);
+      triggerCameraPunch(this, 1.07);
+      spawnStratumBanner(this, stratum);
+      spawnBurstParticles(this, RENDER_CONFIG.width / 2, RENDER_CONFIG.height * 0.4, stratum.particleColor, 34, 340);
+    }
+
     this.depthText.setText(`${this.visualDepth.toFixed(1)}m`);
     const gap = this.visualPb - this.visualDepth;
     this.stratumText.setText(
@@ -648,6 +699,7 @@ export class RunScene extends Phaser.Scene {
         ? `${stratum.name} • FALTAM ${gap.toFixed(1)}m P/ RECORDE`
         : `${stratum.name} • NOVO RECORDE`,
     );
+    this.stratumText.setColor(stratum.cssAccent);
     this.oreText.setText(`◆ ${this.visualOre}`);
     this.comboText.setText(this.visualCombo > 1 ? `${this.visualCombo}x` : '');
   }
@@ -691,38 +743,60 @@ export class RunScene extends Phaser.Scene {
     const stratum = getStratumForDepth(frame.depth);
     const feverMode = this.visualCombo >= 5;
 
-    // 1. Paredes em paralaxe rápida + linhas de velocidade (speed lines)
+    // 1. Cenário dinâmico por bioma: paredes em 2 camadas de paralaxe, veios luminosos, silhuetas rochosas e brasas
     this.bgGraphics.clear();
     this.bgGraphics.fillStyle(stratum.wallColor, 1);
     this.bgGraphics.fillRect(0, 0, width, height);
 
-    this.bgGraphics.fillStyle(feverMode ? 0x161224 : COLORS.shaftInner, 1);
+    this.bgGraphics.fillStyle(stratum.shaftColor, 1);
     this.bgGraphics.fillRect(shaftLeft, 0, shaftWidth, height);
 
-    const bandSpacing = 56;
-    const offset = this.scrollOffset % bandSpacing;
-    this.bgGraphics.lineStyle(2, feverMode ? COLORS.veinGold : stratum.accentColor, feverMode ? 0.35 : 0.4);
-    for (let y = -bandSpacing; y < height + bandSpacing; y += bandSpacing) {
-      const drawY = y - offset;
-      this.bgGraphics.beginPath();
-      this.bgGraphics.moveTo(0, drawY);
-      this.bgGraphics.lineTo(shaftLeft, drawY);
-      this.bgGraphics.moveTo(shaftRight, drawY);
-      this.bgGraphics.lineTo(width, drawY);
-      this.bgGraphics.strokePath();
-    }
+    // Aura de febre ou brilho de profundidade nas bordas internas do poço
+    const railGlowColor = feverMode ? COLORS.veinGold : stratum.accentColor;
+    const pulseWave = 0.08 + 0.06 * Math.sin(this.time.now / 180);
+    this.bgGraphics.fillStyle(railGlowColor, feverMode ? 0.14 + pulseWave : 0.06);
+    this.bgGraphics.fillRect(shaftLeft, 0, 18, height);
+    this.bgGraphics.fillRect(shaftRight - 18, 0, 18, height);
 
-    // Linhas de velocidade verticais dentro do poço para sensação de descida rápida
-    const speedLineOffset = (this.scrollOffset * 2.2) % 140;
-    this.bgGraphics.lineStyle(2, feverMode ? COLORS.veinGold : COLORS.strikeLine, feverMode ? 0.22 : 0.1);
-    for (const lx of [shaftLeft + 26, shaftLeft + 62, shaftRight - 62, shaftRight - 26]) {
-      for (let ly = -140; ly < height + 140; ly += 140) {
-        const y0 = ly - speedLineOffset;
-        this.bgGraphics.lineBetween(lx, y0, lx, y0 + 46);
+    // Camada de rochas angulares em paralaxe nas paredes laterais
+    const rockStep = 72;
+    const rockOffset = this.scrollOffset % rockStep;
+    for (let i = -1; i <= Math.ceil(height / rockStep) + 1; i++) {
+      const y0 = i * rockStep - rockOffset;
+      const tooth = ((Math.abs(i) * 19) % 24) + 10;
+      this.bgGraphics.fillStyle(stratum.wallRidgeColor, 0.85);
+      // Parede esquerda recortada
+      this.bgGraphics.fillTriangle(0, y0, shaftLeft + tooth * 0.45, y0 + rockStep * 0.5, 0, y0 + rockStep);
+      // Parede direita recortada
+      this.bgGraphics.fillTriangle(width, y0, shaftRight - tooth * 0.45, y0 + rockStep * 0.5, width, y0 + rockStep);
+
+      // Veios minerais brilhando dentro das rochas laterais
+      if (i % 2 === 0) {
+        this.bgGraphics.lineStyle(2, stratum.accentColor, 0.35);
+        this.bgGraphics.lineBetween(12, y0 + 18, shaftLeft - 14, y0 + 44);
+        this.bgGraphics.lineBetween(width - 12, y0 + 30, shaftRight + 14, y0 + 56);
       }
     }
 
-    this.bgGraphics.lineStyle(4, feverMode ? COLORS.veinGold : stratum.accentColor, 0.85);
+    // Linhas de velocidade verticais dentro do poço (aceleram com profundidade e combo)
+    const speedLineOffset = (this.scrollOffset * 2.5) % 130;
+    this.bgGraphics.lineStyle(2, railGlowColor, feverMode ? 0.32 : 0.14);
+    for (const lx of [shaftLeft + 24, shaftLeft + 64, shaftRight - 64, shaftRight - 24]) {
+      for (let ly = -130; ly < height + 130; ly += 130) {
+        const y0 = ly - speedLineOffset;
+        this.bgGraphics.lineBetween(lx, y0, lx, y0 + (feverMode ? 68 : 44));
+      }
+    }
+
+    // Partículas/brasas ambientais do bioma atual subindo pelo poço
+    for (const ember of this.ambientEmbers) {
+      const driftX = ember.x + Math.sin(this.time.now / 420 + ember.phase) * 10;
+      this.bgGraphics.fillStyle(stratum.particleColor, feverMode ? 0.65 : 0.38);
+      this.bgGraphics.fillCircle(driftX, ember.y, ember.size);
+    }
+
+    // Trilhos de neon laterais
+    this.bgGraphics.lineStyle(4, railGlowColor, 0.9);
     this.bgGraphics.lineBetween(shaftLeft, 0, shaftLeft, height);
     this.bgGraphics.lineBetween(shaftRight, 0, shaftRight, height);
 
@@ -770,52 +844,70 @@ export class RunScene extends Phaser.Scene {
       strikeLineY,
     );
 
-    // 3. Obstáculos com ANEL DE TIMING que fecha no alvo (100% intuitivo no primeiro segundo!)
+    // 3. Obstáculos com rastro luminoso + anel de timing + balanço visual em estratos profundos
     for (const obs of frame.obstacles) {
       if (obs.resolved) continue;
       const distPx = Math.abs(strikeLineY - obs.y);
       const inZone = distPx <= goodBandHalfPx;
       const ringRadius = obstacleRadius + Math.min(48, distPx * 0.26);
 
+      // Balanço lateral sutil em estratos profundos (>45m) que converge exatamente pro centro na linha de golpe
+      const approachRatio = Math.max(0, Math.min(1, 1 - obs.y / strikeLineY));
+      const swayAmp = frame.depth >= 45 ? Math.min(44, (frame.depth - 40) * 0.35) : 0;
+      const obsX =
+        centerX +
+        (obs.type === 'hazard' ? Math.sin(obs.y * 0.025 + obs.id) * swayAmp * approachRatio : 0);
+
+      // Rastro luminoso atrás do objeto em queda (cresce com o combo)
+      const trailLen = 36 + Math.min(this.visualCombo, 15) * 3;
+      const trailColor = obs.type === 'vein' ? stratum.accentColor : COLORS.hazardCore;
+      this.worldGraphics.fillStyle(trailColor, 0.18);
+      this.worldGraphics.fillTriangle(
+        obsX - obstacleRadius * 0.65,
+        obs.y,
+        obsX + obstacleRadius * 0.65,
+        obs.y,
+        obsX,
+        obs.y - trailLen,
+      );
+
       if (obs.type === 'vein') {
-        // Anel guia externo que converge pro cristal na hora exata de tocar
         this.worldGraphics.lineStyle(
           inZone ? 4 : 2,
-          inZone ? COLORS.veinGold : COLORS.veinCore,
-          inZone ? 0.95 : 0.45,
+          inZone ? COLORS.veinGold : stratum.accentColor,
+          inZone ? 0.98 : 0.5,
         );
-        this.worldGraphics.strokeCircle(centerX, obs.y, ringRadius);
+        this.worldGraphics.strokeCircle(obsX, obs.y, ringRadius);
 
-        this.worldGraphics.fillStyle(COLORS.veinGlow, 0.32);
-        this.worldGraphics.fillCircle(centerX, obs.y, obstacleRadius + 10);
-        this.worldGraphics.fillStyle(inZone ? COLORS.veinGold : COLORS.veinCore, 1);
+        this.worldGraphics.fillStyle(stratum.glowColor, 0.34);
+        this.worldGraphics.fillCircle(obsX, obs.y, obstacleRadius + 12);
+        this.worldGraphics.fillStyle(inZone ? COLORS.veinGold : stratum.accentColor, 1);
         this.worldGraphics.fillPoints(
           [
-            new Phaser.Geom.Point(centerX, obs.y - obstacleRadius - 2),
-            new Phaser.Geom.Point(centerX + obstacleRadius + 2, obs.y),
-            new Phaser.Geom.Point(centerX, obs.y + obstacleRadius + 2),
-            new Phaser.Geom.Point(centerX - obstacleRadius - 2, obs.y),
+            new Phaser.Geom.Point(obsX, obs.y - obstacleRadius - 2),
+            new Phaser.Geom.Point(obsX + obstacleRadius + 2, obs.y),
+            new Phaser.Geom.Point(obsX, obs.y + obstacleRadius + 2),
+            new Phaser.Geom.Point(obsX - obstacleRadius - 2, obs.y),
           ],
           true,
         );
-        this.worldGraphics.fillStyle(0xffffff, 0.85);
-        this.worldGraphics.fillCircle(centerX, obs.y, 9);
+        this.worldGraphics.fillStyle(0xffffff, 0.9);
+        this.worldGraphics.fillCircle(obsX, obs.y, 9);
       } else {
-        // Rocha explosiva: precisa ser quebrada na janela exata (anel laranja-ouro quando entra na mira)
         const inHazardZone = distPx <= (HAZARD_WINDOW_MS / OBSTACLE_LEAD_TIME_MS) * strikeLineY;
         this.worldGraphics.lineStyle(
           inHazardZone ? 5 : 3,
           inHazardZone ? COLORS.veinGold : COLORS.hazardRing,
           0.95,
         );
-        this.worldGraphics.strokeCircle(centerX, obs.y, ringRadius);
-        this.worldGraphics.fillStyle(COLORS.hazardGlow, 0.35);
-        this.worldGraphics.fillCircle(centerX, obs.y, obstacleRadius + 6);
+        this.worldGraphics.strokeCircle(obsX, obs.y, ringRadius);
+        this.worldGraphics.fillStyle(COLORS.hazardGlow, 0.38);
+        this.worldGraphics.fillCircle(obsX, obs.y, obstacleRadius + 8);
         this.worldGraphics.fillStyle(COLORS.hazardCore, 1);
-        this.worldGraphics.fillCircle(centerX, obs.y, obstacleRadius);
+        this.worldGraphics.fillCircle(obsX, obs.y, obstacleRadius);
         this.worldGraphics.lineStyle(4, 0xfef08a, 0.95);
-        this.worldGraphics.lineBetween(centerX - 10, obs.y - 10, centerX + 10, obs.y + 10);
-        this.worldGraphics.lineBetween(centerX + 10, obs.y - 10, centerX - 10, obs.y + 10);
+        this.worldGraphics.lineBetween(obsX - 10, obs.y - 10, obsX + 10, obs.y + 10);
+        this.worldGraphics.lineBetween(obsX + 10, obs.y - 10, obsX - 10, obs.y + 10);
       }
     }
 
@@ -843,6 +935,11 @@ export class RunScene extends Phaser.Scene {
 
     if (this.damageFlashAlpha > 0.01) {
       this.overlayGraphics.fillStyle(COLORS.hazardCore, this.damageFlashAlpha);
+      this.overlayGraphics.fillRect(0, 0, width, height);
+    }
+
+    if (this.stratumFlashAlpha > 0.01) {
+      this.overlayGraphics.fillStyle(this.stratumFlashColor, this.stratumFlashAlpha);
       this.overlayGraphics.fillRect(0, 0, width, height);
     }
 

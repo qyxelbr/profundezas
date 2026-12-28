@@ -24,22 +24,22 @@ export const HAZARD_MISS_DAMAGE = 2;
 
 // Coeficientes da curva de dificuldade (tipados e exportados)
 export const BALANCE = {
-  // Ajustado de 3.2 para 3.5 para calibrar ritmo e sobrevivência em ~55% na faixa do PB
+  // Velocidade cresce perceptivelmente com a profundidade (até 9.0 m/s)
   speedBase: 3.5,
-  speedPerMeter: 0.004,
+  speedPerMeter: 0.012,
   speedMax: 9.0,
 
-  spacingBaseMs: 900,
-  // Ajustado de 4 para 2.0 para estabilizar sobrevivência do bot 0.85 em ~55% na faixa do PB
-  spacingDepthSlope: 2.0,
-  spacingDepthCap: 120,
+  spacingBaseMs: 880,
+  // Ritmo aperta progressivamente em estratos profundos (até 310ms)
+  spacingDepthSlope: 2.6,
+  spacingDepthCap: 220,
   spacingPbSlope: 0.15,
-  spacingMinMs: 380,
+  spacingMinMs: 310,
   spacingMaxMs: 900,
 
   hazardBase: 0.18,
-  // Ajustado de 0.0022 para 0.0016 para suavizar rampa inicial mantendo teto [0.18, 0.62]
-  hazardDepthSlope: 0.0016,
+  // Mais bombas/rochas conforme desce, respeitando sempre [0.18, 0.62]
+  hazardDepthSlope: 0.0024,
   hazardPbSlope: 0.001,
   hazardMin: 0.18,
   hazardMax: 0.62,
