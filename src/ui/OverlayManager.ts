@@ -208,8 +208,19 @@ export class OverlayManager {
   private async handleReviveWithGems(): Promise<void> {
     const baseProfile = this.preSettleProfile ?? this.profile;
     if (baseProfile.gems < ECONOMY.reviveGemCost) {
-      this.modal = 'shop';
-      this.showToast(`Precisa de ${ECONOMY.reviveGemCost} gemas para reviver.`);
+      // Conversão no pico emocional: abre Pix R$ 2,90 (90 gemas) e revive automaticamente ao pagar!
+      const paid = await this.handleBuyOffer('impulse_revive_pack');
+      if (paid) {
+        const refreshed = this.profile;
+        if (refreshed.gems >= ECONOMY.reviveGemCost) {
+          this.profile = { ...refreshed, gems: refreshed.gems - ECONOMY.reviveGemCost };
+          this.preSettleProfile = null;
+          await this.persist();
+          this.screen = 'playing';
+          this.render();
+          this.callbacks.onReviveRun();
+        }
+      }
       return;
     }
 
@@ -249,9 +260,9 @@ export class OverlayManager {
     this.showToast(`+${this.lastReward.totalOre} minério dobrado`);
   }
 
-  private async handleBuyOffer(offerId: string): Promise<void> {
+  private async handleBuyOffer(offerId: string): Promise<boolean> {
     const offer = getOfferById(offerId);
-    if (!offer) return;
+    if (!offer) return false;
 
     const loadingOverlay = document.createElement('div');
     loadingOverlay.className = 'ad-modal';
@@ -283,35 +294,38 @@ export class OverlayManager {
           amountBrl: number;
         };
         const approved = await this.presentPixPaymentModal(offer.title, offer.priceDisplay, pix);
-        if (!approved) return;
+        if (!approved) return false;
         const applied = applyPurchasedOffer(this.profile, offerId, Date.now());
         if (applied.success) {
           this.profile = applied.profile;
           this.showStarterOfferNow = false;
           await this.persist();
           this.showToast(`Pix confirmado: ${offer.title} ativado`);
+          return true;
         }
-        return;
+        return false;
       }
 
       const err = (await res.json().catch(() => ({}))) as { code?: string; error?: string };
       if (err.code === 'MP_NOT_CONFIGURED') {
         this.showToast('Configure MP_ACCESS_TOKEN no Cloudflare Pages.');
-        return;
+        return false;
       }
       this.showToast(err.error ?? 'Erro ao gerar Pix.');
-      return;
+      return false;
     } catch {
       loadingOverlay.remove();
       const tx = await this.iapProvider.purchaseOffer(offerId);
-      if (!tx.success) return;
+      if (!tx.success) return false;
       const applied = applyPurchasedOffer(this.profile, offerId, Date.now());
       if (applied.success) {
         this.profile = applied.profile;
         this.showStarterOfferNow = false;
         await this.persist();
         this.showToast(`${offer.title} ativado (local)`);
+        return true;
       }
+      return false;
     }
   }
 
@@ -635,7 +649,15 @@ export class OverlayManager {
           canRevive
             ? showAdRevive
               ? `<button id="btn-revive-ad" class="btn btn-ad">${ICONS.video(16)} Reviver grátis (anúncio)</button>`
-              : `<button id="btn-revive-gems" class="btn btn-cyan">${ICONS.gem(15)} Reviver agora (${ECONOMY.reviveGemCost} gemas)</button>`
+              : this.profile.gems >= ECONOMY.reviveGemCost
+                ? `<button id="btn-revive-gems" class="btn btn-cyan">${ICONS.gem(15)} Reviver agora (${ECONOMY.reviveGemCost} gemas)</button>`
+                : `<button id="btn-revive-gems" class="btn btn-primary">${ICONS.bolt(16)} Reviver + 90 Gemas · Pix R$ 2,90</button>`
+            : ''
+        }
+
+        ${
+          canRevive && this.lastWasNearMiss && !starterOffer && showAdRevive
+            ? `<button id="btn-impulse-pix" class="btn btn-secondary" style="border-color:rgba(245,185,56,0.5);color:var(--accent-gold);padding:10px;font-size:12.5px;">${ICONS.gem(14)} Resgate Relâmpago: 90 Gemas + 3 Energia · Pix R$ 2,90</button>`
             : ''
         }
 
@@ -738,8 +760,12 @@ export class OverlayManager {
             ${this.lastGachaFeedback ? `<div class="card highlight" style="text-align:center;font-weight:700;font-size:13px;">${this.lastGachaFeedback}</div>` : ''}
           </div>
 
-          <button id="btn-pull-gacha" class="btn btn-primary" ${this.profile.gems < ECONOMY.gachaSingleCostGems ? 'disabled' : ''}>
-            ${ICONS.gem(16)} Abrir baú (${ECONOMY.gachaSingleCostGems} gemas)
+          <button id="btn-pull-gacha" class="btn btn-primary">
+            ${
+              this.profile.gems >= ECONOMY.gachaSingleCostGems
+                ? `${ICONS.gem(16)} Abrir baú (${ECONOMY.gachaSingleCostGems} gemas)`
+                : `${ICONS.bolt(16)} Pegar 90 Gemas via Pix · R$ 2,90`
+            }
           </button>
         </div>
       `;
@@ -904,6 +930,9 @@ export class OverlayManager {
     this.root.querySelector('#btn-starter-buy')?.addEventListener('click', () => {
       void this.handleBuyOffer('starter_pack_72h');
     });
+    this.root.querySelector('#btn-impulse-pix')?.addEventListener('click', () => {
+      void this.handleBuyOffer('impulse_revive_pack');
+    });
 
     this.root.querySelector('#nav-gacha')?.addEventListener('click', () => {
       this.modal = 'gacha';
@@ -925,6 +954,10 @@ export class OverlayManager {
     });
 
     this.root.querySelector('#btn-pull-gacha')?.addEventListener('click', () => {
+      if (this.profile.gems < ECONOMY.gachaSingleCostGems) {
+        void this.handleBuyOffer('impulse_revive_pack');
+        return;
+      }
       const res = buyGachaPull(this.profile, Date.now());
       if (res.success && res.result) {
         this.profile = res.profile;

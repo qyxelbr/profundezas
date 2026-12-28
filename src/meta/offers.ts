@@ -105,6 +105,18 @@ export const SHOP_OFFERS: readonly ShopOffer[] = [
     gemsGranted: 0,
     energyGranted: 5,
   },
+  // Oferta relâmpago de impulso no pico emocional (revive + gemas por R$ 2,90)
+  {
+    id: 'impulse_revive_pack',
+    category: 'energy',
+    title: 'Resgate Relâmpago',
+    subtitle: '90 Gemas (3 revives) + 3 Energia na hora',
+    priceBrl: 2.9,
+    priceDisplay: 'R$ 2,90',
+    gemsGranted: 90,
+    energyGranted: 3,
+    badge: 'OFERTA RELÂMPAGO',
+  },
 ];
 
 export function getOfferById(id: string): ShopOffer | undefined {

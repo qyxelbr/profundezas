@@ -13,6 +13,7 @@ const SERVER_OFFER_PRICES_BRL: Record<string, { title: string; amount: number }>
   season_pass_s1: { title: 'PROFUNDEZAS - Passe de Temporada S1', amount: 29.9 },
   vip_monthly: { title: 'PROFUNDEZAS - Clube Subterrâneo VIP', amount: 19.9 },
   energy_refill_small: { title: 'PROFUNDEZAS - Carga Térmica (+5 Energia)', amount: 4.9 },
+  impulse_revive_pack: { title: 'PROFUNDEZAS - Resgate Relâmpago (90 Gemas + 3 Energia)', amount: 2.9 },
 };
 
 function jsonResponse(body: unknown, status = 200): Response {
