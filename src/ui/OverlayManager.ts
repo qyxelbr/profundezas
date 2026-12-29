@@ -60,6 +60,46 @@ export interface OverlayCallbacks {
 
 type ActiveModal = 'none' | 'gacha' | 'league' | 'shop';
 
+const PENDING_PIX_KEY = 'profundezas_pending_pix';
+
+interface PendingPixRecord {
+  paymentId: string;
+  offerId: string;
+  createdAtMs: number;
+}
+
+/** Copia texto com fallback robusto para WebViews de Instagram/Facebook (Android e iOS) */
+async function copyTextReliably(text: string): Promise<boolean> {
+  if (!text) return false;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Continua para fallback compatível com WebView
+    }
+  }
+
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', 'true');
+    textarea.style.position = 'fixed';
+    textarea.style.top = '0';
+    textarea.style.left = '0';
+    textarea.style.opacity = '0.01';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    textarea.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export class OverlayManager {
   private root: HTMLElement;
   private store: ProfileStore;
@@ -104,6 +144,75 @@ export class OverlayManager {
     }
     this.syncAndSchedule();
     this.render();
+
+    // Recupera Pix pago caso o navegador do Instagram/Facebook tenha recarregado ao voltar do banco
+    void this.recoverPendingPixIfApproved();
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        void this.recoverPendingPixIfApproved();
+      }
+    });
+  }
+
+  private savePendingPix(record: PendingPixRecord): void {
+    try {
+      localStorage.setItem(PENDING_PIX_KEY, JSON.stringify(record));
+    } catch {
+      // Ignora em modo privado sem storage
+    }
+  }
+
+  private clearPendingPix(): void {
+    try {
+      localStorage.removeItem(PENDING_PIX_KEY);
+    } catch {
+      // Ignora
+    }
+  }
+
+  private async recoverPendingPixIfApproved(): Promise<void> {
+    let raw: string | null = null;
+    try {
+      raw = localStorage.getItem(PENDING_PIX_KEY);
+    } catch {
+      return;
+    }
+    if (!raw) return;
+
+    let pending: PendingPixRecord;
+    try {
+      pending = JSON.parse(raw) as PendingPixRecord;
+    } catch {
+      this.clearPendingPix();
+      return;
+    }
+
+    // Expira pendência local após 35 minutos
+    if (!pending.paymentId || Date.now() - pending.createdAtMs > 35 * 60_000) {
+      this.clearPendingPix();
+      return;
+    }
+
+    try {
+      const r = await fetch(`/api/pix/status?id=${encodeURIComponent(pending.paymentId)}`);
+      if (!r.ok) return;
+      const data = (await r.json()) as { status?: string };
+      if (data.status === 'approved') {
+        this.clearPendingPix();
+        const offer = getOfferById(pending.offerId);
+        const applied = applyPurchasedOffer(this.profile, pending.offerId, Date.now());
+        if (applied.success) {
+          this.profile = applied.profile;
+          this.showStarterOfferNow = false;
+          await this.persist();
+          this.showToast(`Pix confirmado: ${offer?.title ?? 'Pacote'} creditado!`);
+        }
+      } else if (data.status === 'rejected' || data.status === 'cancelled') {
+        this.clearPendingPix();
+      }
+    } catch {
+      // Mantém para próxima verificação
+    }
   }
 
   private syncAndSchedule(): void {
@@ -293,8 +402,15 @@ export class OverlayManager {
           ticketUrl?: string;
           amountBrl: number;
         };
+        // Salva no storage antes de abrir o modal: se o WebView recarregar ao voltar do banco, credita automaticamente
+        this.savePendingPix({
+          paymentId: pix.paymentId,
+          offerId,
+          createdAtMs: Date.now(),
+        });
         const approved = await this.presentPixPaymentModal(offer.title, offer.priceDisplay, pix);
         if (!approved) return false;
+        this.clearPendingPix();
         const applied = applyPurchasedOffer(this.profile, offerId, Date.now());
         if (applied.success) {
           this.profile = applied.profile;
@@ -343,6 +459,8 @@ export class OverlayManager {
         if (settled) return;
         settled = true;
         window.clearInterval(pollTimer);
+        window.removeEventListener('focus', onReturnFromBank);
+        document.removeEventListener('visibilitychange', onVisibilityReturn);
         overlay.remove();
         resolve(ok);
       };
@@ -359,6 +477,7 @@ export class OverlayManager {
           if (data.status === 'approved') {
             finish(true);
           } else if (data.status === 'rejected' || data.status === 'cancelled') {
+            this.clearPendingPix();
             if (statusEl) statusEl.textContent = 'Pagamento cancelado ou recusado.';
           } else if (manual && statusEl) {
             statusEl.textContent = 'Aguardando confirmação do banco (tente em 2s)...';
@@ -368,35 +487,64 @@ export class OverlayManager {
         }
       };
 
+      const onReturnFromBank = () => {
+        void checkPaymentNow(true);
+      };
+      const onVisibilityReturn = () => {
+        if (document.visibilityState === 'visible') {
+          void checkPaymentNow(true);
+        }
+      };
+      window.addEventListener('focus', onReturnFromBank);
+      document.addEventListener('visibilitychange', onVisibilityReturn);
+
       overlay.innerHTML = `
-        <div class="ad-box">
-          <span class="badge green">Pix • Mercado Pago</span>
-          <h3 style="margin:10px 0 2px;font-family:var(--font-display);font-size:18px;">${title}</h3>
-          <div style="font-size:24px;font-weight:800;color:var(--accent-gold);margin-bottom:10px;">${priceDisplay}</div>
+        <div class="ad-box" style="max-height:92vh;overflow-y:auto;">
+          <span class="badge green">Pix Instantâneo · Mercado Pago</span>
+          <h3 style="margin:8px 0 2px;font-family:var(--font-display);font-size:18px;">${title}</h3>
+          <div style="font-size:24px;font-weight:800;color:var(--accent-gold);margin-bottom:8px;">${priceDisplay}</div>
           ${
             pix.qrCodeBase64
-              ? `<img src="data:image/png;base64,${pix.qrCodeBase64}" alt="QR Code Pix" style="width:176px;height:176px;border-radius:12px;background:#fff;padding:8px;" />`
+              ? `<img src="data:image/png;base64,${pix.qrCodeBase64}" alt="QR Code Pix" style="width:154px;height:154px;border-radius:12px;background:#fff;padding:6px;" />`
               : ''
           }
-          <p id="pix-status-msg" class="small-muted" style="margin:10px 0;">Liberação automática assim que o Pix confirmar.</p>
-          <button id="pix-copy-btn" class="btn btn-primary" style="margin-bottom:8px;padding:12px;font-size:14px;">${ICONS.copy()} Copiar código Pix</button>
-          <button id="pix-verify-btn" class="btn btn-ad" style="margin-bottom:8px;padding:10px;font-size:13px;">${ICONS.check()} Já paguei — verificar agora</button>
+          <div style="text-align:left;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:10px;padding:8px 10px;margin:8px 0;font-size:11.5px;color:#cbd5e1;line-height:1.45;">
+            <strong>1.</strong> Copie o código Pix abaixo<br/>
+            <strong>2.</strong> Cole no Pix Copia e Cola do seu banco<br/>
+            <strong>3.</strong> Volte aqui — libera na hora!
+          </div>
+          <input id="pix-code-input" type="text" readonly value="${pix.qrCode.replace(/"/g, '&quot;')}" style="width:100%;background:#070b14;color:#e2e8f0;border:1px solid rgba(56,189,248,0.4);border-radius:10px;padding:9px 10px;font-size:11px;font-family:monospace;margin-bottom:8px;user-select:all;-webkit-user-select:all;" />
+          <p id="pix-status-msg" class="small-muted" style="margin:0 0 8px;">Aguardando pagamento Pix...</p>
+          <button id="pix-copy-btn" class="btn btn-primary" style="margin-bottom:7px;padding:13px;font-size:14.5px;">${ICONS.copy()} Copiar código Pix</button>
+          <button id="pix-verify-btn" class="btn btn-ad" style="margin-bottom:7px;padding:10px;font-size:13px;">${ICONS.check()} Já paguei — liberar agora</button>
           ${
             pix.ticketUrl
-              ? `<a href="${pix.ticketUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" style="text-decoration:none;margin-bottom:8px;padding:9px;font-size:12px;">${ICONS.external()} Abrir no Mercado Pago</a>`
+              ? `<a href="${pix.ticketUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" style="text-decoration:none;margin-bottom:7px;padding:9px;font-size:12px;">${ICONS.external()} Pagar no app Mercado Pago</a>`
               : ''
           }
-          <button id="pix-close-btn" class="btn btn-secondary" style="padding:8px;font-size:12px;">Cancelar</button>
+          <button id="pix-close-btn" class="btn btn-secondary" style="padding:8px;font-size:12px;">Fechar</button>
         </div>
       `;
 
       document.body.appendChild(overlay);
 
-      overlay.querySelector('#pix-copy-btn')?.addEventListener('click', () => {
-        if (navigator.clipboard && pix.qrCode) {
-          void navigator.clipboard.writeText(pix.qrCode);
-          const btn = overlay.querySelector('#pix-copy-btn');
-          if (btn) btn.innerHTML = `${ICONS.check()} Código copiado`;
+      const codeInput = overlay.querySelector('#pix-code-input') as HTMLInputElement | null;
+      codeInput?.addEventListener('click', () => {
+        codeInput.focus();
+        codeInput.select();
+        codeInput.setSelectionRange(0, codeInput.value.length);
+      });
+
+      overlay.querySelector('#pix-copy-btn')?.addEventListener('click', async () => {
+        const copied = await copyTextReliably(pix.qrCode);
+        const btn = overlay.querySelector('#pix-copy-btn');
+        if (copied && btn) {
+          btn.innerHTML = `${ICONS.check()} Pix copiado! Abra seu banco`;
+        } else if (codeInput && btn) {
+          codeInput.focus();
+          codeInput.select();
+          codeInput.setSelectionRange(0, codeInput.value.length);
+          btn.textContent = 'Toque e segure no código acima para copiar';
         }
       });
 
