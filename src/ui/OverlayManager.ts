@@ -171,6 +171,33 @@ export class OverlayManager {
   }
 
   private async recoverPendingPixIfApproved(): Promise<void> {
+    // Verifica retorno do Mercado Pago Checkout Pro (Cartão / Saldo MP) validando na API oficial
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const mpPaymentId = params.get('payment_id') || params.get('collection_id');
+      if (mpPaymentId && /^\d+$/.test(mpPaymentId)) {
+        const r = await fetch(`/api/pix/status?id=${encodeURIComponent(mpPaymentId)}`);
+        if (r.ok) {
+          const data = (await r.json()) as { status?: string; offerId?: string };
+          if (data.status === 'approved' && data.offerId) {
+            this.clearPendingPix();
+            window.history.replaceState({}, '', window.location.pathname);
+            const offer = getOfferById(data.offerId);
+            const applied = applyPurchasedOffer(this.profile, data.offerId, Date.now());
+            if (applied.success) {
+              this.profile = applied.profile;
+              this.showStarterOfferNow = false;
+              await this.persist();
+              this.showToast(`Pagamento aprovado: ${offer?.title ?? 'Pacote'} creditado!`);
+            }
+            return;
+          }
+        }
+      }
+    } catch {
+      // Continua para verificação local
+    }
+
     let raw: string | null = null;
     try {
       raw = localStorage.getItem(PENDING_PIX_KEY);
@@ -397,6 +424,7 @@ export class OverlayManager {
       if (res.ok) {
         const pix = (await res.json()) as {
           paymentId: string;
+          offerId: string;
           qrCode: string;
           qrCodeBase64: string;
           ticketUrl?: string;
@@ -448,7 +476,7 @@ export class OverlayManager {
   private presentPixPaymentModal(
     title: string,
     priceDisplay: string,
-    pix: { paymentId: string; qrCode: string; qrCodeBase64: string; ticketUrl?: string },
+    pix: { paymentId: string; offerId: string; qrCode: string; qrCodeBase64: string; ticketUrl?: string },
   ): Promise<boolean> {
     return new Promise((resolve) => {
       const overlay = document.createElement('div');
@@ -517,11 +545,7 @@ export class OverlayManager {
           <p id="pix-status-msg" class="small-muted" style="margin:0 0 8px;">Aguardando pagamento Pix...</p>
           <button id="pix-copy-btn" class="btn btn-primary" style="margin-bottom:7px;padding:13px;font-size:14.5px;">${ICONS.copy()} Copiar código Pix</button>
           <button id="pix-verify-btn" class="btn btn-ad" style="margin-bottom:7px;padding:10px;font-size:13px;">${ICONS.check()} Já paguei — liberar agora</button>
-          ${
-            pix.ticketUrl
-              ? `<a href="${pix.ticketUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" style="text-decoration:none;margin-bottom:7px;padding:9px;font-size:12px;">${ICONS.external()} Pagar no app Mercado Pago</a>`
-              : ''
-          }
+          <button id="pix-card-btn" class="btn btn-secondary" style="margin-bottom:7px;padding:9px;font-size:12px;border-color:rgba(56,189,248,0.45);color:var(--accent-cyan);">${ICONS.external()} Pagar com Cartão / Saldo Mercado Pago</button>
           <button id="pix-close-btn" class="btn btn-secondary" style="padding:8px;font-size:12px;">Fechar</button>
         </div>
       `;
@@ -550,6 +574,28 @@ export class OverlayManager {
 
       overlay.querySelector('#pix-verify-btn')?.addEventListener('click', () => {
         void checkPaymentNow(true);
+      });
+
+      overlay.querySelector('#pix-card-btn')?.addEventListener('click', async () => {
+        const btn = overlay.querySelector('#pix-card-btn');
+        if (btn) btn.textContent = 'Abrindo Checkout Mercado Pago...';
+        try {
+          const r = await fetch('/api/checkout/create', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ offerId: pix.offerId }),
+          });
+          if (r.ok) {
+            const d = (await r.json()) as { checkoutUrl?: string };
+            if (d.checkoutUrl) {
+              window.location.href = d.checkoutUrl;
+              return;
+            }
+          }
+          if (btn) btn.textContent = 'Erro ao abrir cartão — use o Pix acima';
+        } catch {
+          if (btn) btn.textContent = 'Erro de conexão — use o Pix acima';
+        }
       });
 
       overlay.querySelector('#pix-close-btn')?.addEventListener('click', () => finish(false));
