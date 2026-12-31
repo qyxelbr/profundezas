@@ -16,14 +16,25 @@ const SERVER_OFFER_PRICES_BRL: Record<string, { title: string; amount: number }>
   impulse_revive_pack: { title: 'PROFUNDEZAS - Resgate Relâmpago (90 Gemas + 3 Energia)', amount: 2.9 },
 };
 
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+};
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      ...CORS_HEADERS,
     },
   });
+}
+
+export async function onRequestOptions(): Promise<Response> {
+  return new Response(null, { status: 204, headers: CORS_HEADERS });
 }
 
 export async function onRequestPost(context: { request: Request; env: Env }): Promise<Response> {

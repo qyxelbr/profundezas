@@ -61,6 +61,11 @@ export interface OverlayCallbacks {
 type ActiveModal = 'none' | 'gacha' | 'league' | 'shop';
 
 const PENDING_PIX_KEY = 'profundezas_pending_pix';
+// Permite que o Pix e Cartão funcionem mesmo quando o jogo rodar embutido no Itch.io ou GX.games
+const API_BASE =
+  typeof window !== 'undefined' && window.location.hostname.endsWith('.pages.dev')
+    ? ''
+    : 'https://profundezas-2hg.pages.dev';
 
 interface PendingPixRecord {
   paymentId: string;
@@ -176,7 +181,7 @@ export class OverlayManager {
       const params = new URLSearchParams(window.location.search);
       const mpPaymentId = params.get('payment_id') || params.get('collection_id');
       if (mpPaymentId && /^\d+$/.test(mpPaymentId)) {
-        const r = await fetch(`/api/pix/status?id=${encodeURIComponent(mpPaymentId)}`);
+        const r = await fetch(`${API_BASE}/api/pix/status?id=${encodeURIComponent(mpPaymentId)}`);
         if (r.ok) {
           const data = (await r.json()) as { status?: string; offerId?: string };
           if (data.status === 'approved' && data.offerId) {
@@ -221,7 +226,7 @@ export class OverlayManager {
     }
 
     try {
-      const r = await fetch(`/api/pix/status?id=${encodeURIComponent(pending.paymentId)}`);
+      const r = await fetch(`${API_BASE}/api/pix/status?id=${encodeURIComponent(pending.paymentId)}`);
       if (!r.ok) return;
       const data = (await r.json()) as { status?: string };
       if (data.status === 'approved') {
@@ -413,7 +418,7 @@ export class OverlayManager {
     document.body.appendChild(loadingOverlay);
 
     try {
-      const res = await fetch('/api/pix/create', {
+      const res = await fetch(`${API_BASE}/api/pix/create`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ offerId }),
@@ -499,7 +504,7 @@ export class OverlayManager {
           statusEl.textContent = 'Verificando confirmação no Mercado Pago...';
         }
         try {
-          const r = await fetch(`/api/pix/status?id=${encodeURIComponent(pix.paymentId)}`);
+          const r = await fetch(`${API_BASE}/api/pix/status?id=${encodeURIComponent(pix.paymentId)}`);
           if (!r.ok) return;
           const data = (await r.json()) as { status?: string };
           if (data.status === 'approved') {
@@ -580,7 +585,7 @@ export class OverlayManager {
         const btn = overlay.querySelector('#pix-card-btn');
         if (btn) btn.textContent = 'Abrindo Checkout Mercado Pago...';
         try {
-          const r = await fetch('/api/checkout/create', {
+          const r = await fetch(`${API_BASE}/api/checkout/create`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ offerId: pix.offerId }),
@@ -757,6 +762,7 @@ export class OverlayManager {
             <button id="nav-league" class="btn btn-secondary">${ICONS.trophy(15)} Liga #${league.playerEntry.rank}</button>
             <button id="nav-shop" class="btn btn-secondary">${ICONS.shop(15)} Loja</button>
           </div>
+          <a href="https://qyxelbr.itch.io/" target="_blank" rel="noopener noreferrer" class="small-muted" style="display:block;text-align:center;margin-top:6px;text-decoration:none;opacity:0.8;">Mais jogos grátis da Qyxel →</a>
         </div>
       </div>
     `;
